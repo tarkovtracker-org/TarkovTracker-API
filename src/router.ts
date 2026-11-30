@@ -4,6 +4,7 @@ import { authenticateAndRateLimit, type QuotaDecision } from './authentication';
 import { recordRequestActivity, type ActivityEndpoint } from './services/request-activity';
 import {
   handleGetProgress,
+  handleRevisionedGetProgress,
   handleUpdateLevel,
   handleUpdateObjective,
   handleUpdateTask,
@@ -228,11 +229,15 @@ async function routeProgress(context: RouteContext): Promise<Response | null> {
   if (context.apiPath !== '/progress' || context.request.method !== 'GET') return null;
   const auth = await authorize(context, 'GP', 'progress-read', 'GET /progress');
   if (auth instanceof Response) return auth;
-  const progress = await handleGetProgress(
-    context.env,
-    auth.validation.token,
-    auth.validation.token.game_mode
-  );
+  const token = auth.validation.token;
+  const progress =
+    context.env.PROGRESS_READ_REVISION_ENABLED === 'true'
+      ? await handleRevisionedGetProgress(
+          context.env,
+          token,
+          context.request.headers.get('If-None-Match')
+        )
+      : await handleGetProgress(context.env, token, token.game_mode);
   return conditionalReadResponse(
     context.request,
     progress,

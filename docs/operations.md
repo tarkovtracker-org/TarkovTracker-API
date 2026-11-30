@@ -181,6 +181,13 @@ Platform references: [storage deletion/PITR](https://developers.cloudflare.com/d
 Cloudflare's [workerd metadata source](https://github.com/cloudflare/workerd/blob/main/src/workerd/util/sqlite-metadata.h)
 identifies `_cf_METADATA` as platform alarm metadata, not application state.
 
+## Conditional solo progress rollout
+
+Deploy and verify TarkovTracker's `read_api_progress` RPC and revision trigger before enabling
+`PROGRESS_READ_REVISION_ENABLED`. The setting defaults to `false`. Compare paired warm conditional
+reads and full reads by mode and payload size, then monitor latency and errors before expanding
+use. Set the flag back to `false` to restore the existing read path.
+
 ## Task identity rollout (#1302)
 
 `TASK_ID_ALIASES_ENABLED` defaults to `false` so this Worker can deploy before the new RPC.
