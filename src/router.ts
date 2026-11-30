@@ -441,7 +441,8 @@ export async function handleGatewayRequest(
       context.activity,
       result.status,
       inboundUserAgent,
-      rawToken
+      rawToken,
+      reqOrigin
     );
     if (ctx) ctx.waitUntil(activity);
     else await activity;

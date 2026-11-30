@@ -8,10 +8,14 @@ export type ActivityEndpoint =
   | 'POST /progress/task/objective/{id}'
   | 'POST /progress/task/{id}'
   | 'POST /progress/tasks';
-function clientLabel(userAgent: string, token: string): string | null {
+function clientLabel(userAgent: string, token: string, requestOrigin?: string): string | null {
   // Accept only the initial product name. Drop versions, comments, URLs and browser fingerprints.
   const product = /^([a-z][a-z0-9.-]{0,47})\/[0-9][a-z0-9.-]*(?:\s|$)/i.exec(userAgent)?.[1];
-  const label = product?.toLowerCase();
+  const reportedProduct = product?.toLowerCase();
+  const label =
+    reportedProduct === 'mozilla' && requestOrigin === 'https://tarkov.dev'
+      ? 'tarkov.dev'
+      : reportedProduct;
   if (!label || label === 'mozilla') return null;
   const normalizedToken = token.toLowerCase();
   const secret = normalizedToken.slice(normalizedToken.indexOf('_') + 1);
@@ -22,7 +26,8 @@ export async function recordRequestActivity(
   { endpoint, decision }: { endpoint: ActivityEndpoint; decision: QuotaDecision },
   status: number,
   userAgent: string,
-  rawToken: string
+  rawToken: string,
+  requestOrigin?: string
 ): Promise<void> {
   try {
     const response = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/record_api_request_activity`, {
@@ -38,7 +43,7 @@ export async function recordRequestActivity(
         p_token_id: decision.tokenId,
         p_occurred_at: decision.at,
         p_endpoint: endpoint,
-        p_client: clientLabel(userAgent, rawToken),
+        p_client: clientLabel(userAgent, rawToken, requestOrigin),
         p_status: status,
         p_kind: decision.kind,
         p_outcome: decision.outcome,

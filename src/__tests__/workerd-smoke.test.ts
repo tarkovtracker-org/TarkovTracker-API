@@ -345,6 +345,50 @@ describe('api-gateway workerd smoke', () => {
       false
     );
   }, 30_000);
+  it('records client attribution for authenticated progress reads in real workerd', async () => {
+    if (!harness) throw new Error('Test harness did not start');
+    const unhandledUrls: string[] = [];
+    const outbound = createOutboundFetchMock([], unhandledUrls);
+    const activity: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestUrl(input).endsWith('/rpc/record_api_request_activity')) {
+        const body =
+          input instanceof Request
+            ? await input.clone().text()
+            : await new Response(init?.body).text();
+        activity.push(JSON.parse(body));
+      }
+      return outbound(input, init);
+    });
+    const cases = [
+      { origin: 'https://tarkov.dev', userAgent: 'Mozilla/5.0 Chrome/130.0', client: 'tarkov.dev' },
+      { origin: 'https://tarkov.dev.example.com', userAgent: 'Mozilla/5.0 Chrome/130.0', client: null },
+      { origin: undefined, userAgent: 'Mozilla/5.0 Chrome/130.0', client: null },
+      { origin: undefined, userAgent: 'RatScanner/4.1.0-beta.1', client: 'ratscanner' },
+    ];
+    for (const [index, { origin, userAgent, client }] of cases.entries()) {
+      const response = await harness.getWorker().fetch('https://api.tarkovtracker.org/progress', {
+        headers: {
+          Authorization: 'Bearer SZN_workerd_test',
+          'User-Agent': userAgent,
+          ...(origin ? { Origin: origin } : {}),
+        },
+      });
+      expect(response.status).toBe(200);
+      await response.json();
+      await vi.waitFor(() => {
+        expect(activity[index]).toMatchObject({
+          p_token_id: 'runtime-token',
+          p_endpoint: 'GET /progress',
+          p_client: client,
+          p_status: 200,
+          p_outcome: 'counted',
+        });
+      });
+    }
+    expect(activity).toHaveLength(cases.length);
+    expect(unhandledUrls).toEqual([]);
+  }, 30_000);
   it('executes the Seasonal progress path with production configuration', async () => {
     if (!harness) throw new Error('Test harness did not start');
     const requests: OutboundRequest[] = [];
