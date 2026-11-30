@@ -129,7 +129,7 @@ describe('api-gateway workerd smoke', () => {
           configPath: './wrangler.toml',
           vars: {
             ...(enableAliases ? { TASK_ID_ALIASES_ENABLED: 'true' } : {}),
-            ...(enableProgressRevision ? { PROGRESS_READ_REVISION_ENABLED: 'true' } : {}),
+            PROGRESS_READ_REVISION_ENABLED: String(enableProgressRevision),
           },
           secrets: {
             IP_HASH_SECRET: 'ip-hash-secret',
@@ -465,7 +465,7 @@ describe('api-gateway workerd smoke', () => {
     await expect(changedEdition.json()).resolves.toMatchObject({ data: { gameEdition: 2 } });
     expect(unhandledUrls).toEqual([]);
   }, 30_000);
-  it('executes the Seasonal progress path with production configuration', async () => {
+  it('executes the Seasonal progress path with the revision flag off', async () => {
     if (!harness) throw new Error('Test harness did not start');
     const requests: OutboundRequest[] = [];
     const unhandledUrls: string[] = [];
