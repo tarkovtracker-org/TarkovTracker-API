@@ -47,5 +47,4 @@ API_HOST = "api.tarkovtracker.org"
 # Enable only after the identity RPC and all consumers have shipped.
 TASK_ID_ALIASES_ENABLED = "false"
 
-# Enable after the read_api_progress migration is deployed and verified.
-PROGRESS_READ_REVISION_ENABLED = "false"
+PROGRESS_READ_REVISION_ENABLED = "true"

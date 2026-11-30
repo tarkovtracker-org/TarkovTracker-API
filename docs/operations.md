@@ -183,10 +183,10 @@ identifies `_cf_METADATA` as platform alarm metadata, not application state.
 
 ## Conditional solo progress rollout
 
-Deploy and verify TarkovTracker's `read_api_progress` RPC and revision trigger before enabling
-`PROGRESS_READ_REVISION_ENABLED`. The setting defaults to `false`. Compare paired warm conditional
-reads and full reads by mode and payload size, then monitor latency and errors before expanding
-use. Set the flag back to `false` to restore the existing read path.
+The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's
+`read_api_progress` RPC and revision trigger. Compare warm conditional reads and full reads by
+mode and payload size, and monitor latency and errors. Set the flag back to `false` to restore
+the previous read path.
 
 ## Task identity rollout (#1302)
 
