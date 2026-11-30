@@ -121,13 +121,16 @@ const createOutboundFetchMock = (requests: OutboundRequest[], unhandledUrls: str
   });
 describe('api-gateway workerd smoke', () => {
   let harness: TestHarness | undefined;
-  const makeHarness = (enableAliases = false) =>
+  const makeHarness = (enableAliases = false, enableProgressRevision = false) =>
     createTestHarness({
       root: GATEWAY_ROOT,
       workers: [
         {
           configPath: './wrangler.toml',
-          ...(enableAliases ? { vars: { TASK_ID_ALIASES_ENABLED: 'true' } } : {}),
+          vars: {
+            ...(enableAliases ? { TASK_ID_ALIASES_ENABLED: 'true' } : {}),
+            ...(enableProgressRevision ? { PROGRESS_READ_REVISION_ENABLED: 'true' } : {}),
+          },
           secrets: {
             IP_HASH_SECRET: 'ip-hash-secret',
             SUPABASE_URL,
@@ -387,6 +390,79 @@ describe('api-gateway workerd smoke', () => {
       });
     }
     expect(activity).toHaveLength(cases.length);
+    expect(unhandledUrls).toEqual([]);
+  }, 30_000);
+  it('serves metadata-only 304s after quota checks and revalidates changed progress and edition', async () => {
+    if (!harness) throw new Error('Test harness did not start');
+    await harness.close();
+    harness = makeHarness(false, true);
+    await harness.listen();
+    const unhandledUrls: string[] = [];
+    const outbound = createOutboundFetchMock([], unhandledUrls);
+    const activity: Record<string, unknown>[] = [];
+    const readArgs: Record<string, unknown>[] = [];
+    let level = 7;
+    let edition = 1;
+    let revision = 'first';
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/rpc/read_api_progress') || url.endsWith('/rpc/record_api_request_activity')) {
+        const body = input instanceof Request
+          ? await input.clone().text()
+          : await new Response(init?.body).text();
+        const args = JSON.parse(body) as Record<string, unknown>;
+        if (url.endsWith('/rpc/read_api_progress')) {
+          readArgs.push(args);
+          const unchanged = args.p_known_revision === revision && args.p_known_game_edition === edition;
+          return jsonResponse({
+            revision, game_edition: edition, unchanged,
+            progress_data: unchanged ? null : { level, displayName: 'Runtime Smoke' },
+          });
+        }
+        activity.push(args);
+      }
+      if (url.includes('/user_game_mode_progress?') || url.includes('/user_progress?')) {
+        throw new Error('Revisioned reads must use the conditional RPC');
+      }
+      return outbound(input, init);
+    });
+    const read = (etag?: string) =>
+      harness!.getWorker().fetch('https://api.tarkovtracker.org/progress', {
+        headers: {
+          Authorization: 'Bearer SZN_workerd_test',
+          'User-Agent': 'RuntimeSmoke/1.0',
+          ...(etag ? { 'If-None-Match': etag } : {}),
+        },
+      });
+    const initial = await read();
+    expect(initial.status).toBe(200);
+    await expect(initial.json()).resolves.toMatchObject({ data: { playerLevel: 7, gameEdition: 1 } });
+    const etag = initial.headers.get('ETag')!;
+    expect(etag).toMatch(/^W\//);
+    const unchanged = await read(etag);
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get('ETag')).toBe(etag);
+    expect(unchanged.headers.get('Cache-Control')).toContain('private');
+    expect(Number(unchanged.headers.get('X-RateLimit-Remaining')))
+      .toBe(Number(initial.headers.get('X-RateLimit-Remaining')) - 1);
+    expect(await unchanged.text()).toBe('');
+    expect(readArgs).toEqual([
+      expect.objectContaining({ p_game_mode: 'seasonal', p_season_number: 1, p_known_revision: null }),
+      expect.objectContaining({ p_known_revision: 'first', p_known_game_edition: 1 }),
+    ]);
+    await vi.waitFor(() => expect(activity).toContainEqual(expect.objectContaining({
+      p_endpoint: 'GET /progress', p_status: 304, p_outcome: 'counted',
+    })));
+    level = 8;
+    revision = 'second';
+    const changed = await read(etag);
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get('ETag')).not.toBe(etag);
+    await expect(changed.json()).resolves.toMatchObject({ data: { playerLevel: 8 } });
+    edition = 2;
+    const changedEdition = await read(changed.headers.get('ETag')!);
+    expect(changedEdition.status).toBe(200);
+    await expect(changedEdition.json()).resolves.toMatchObject({ data: { gameEdition: 2 } });
     expect(unhandledUrls).toEqual([]);
   }, 30_000);
   it('executes the Seasonal progress path with production configuration', async () => {

@@ -53,6 +53,16 @@
       "args": [["p_token_id", "uuid"]],
       "returns": "void"
     },
+    "read_api_progress": {
+      "args": [
+        ["p_user_id", "uuid"],
+        ["p_game_mode", "text"],
+        ["p_season_number", "smallint"],
+        ["p_known_revision", "text"],
+        ["p_known_game_edition", "integer"]
+      ],
+      "returns": "jsonb"
+    },
     "merge_progress_data": {
       "args": [
         ["p_user_id", "uuid"],

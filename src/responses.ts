@@ -171,7 +171,7 @@ async function weakEtag(payload: Uint8Array): Promise<string> {
     .join('');
   return `W/"${hex}"`;
 }
-function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
   if (!ifNoneMatch) return false;
   if (ifNoneMatch.trim() === '*') return true;
   const opaque = (value: string) => value.trim().replace(/^W\//i, '');
@@ -218,6 +218,7 @@ function negotiateEncoding(header: string | null): { gzip: boolean; identity: bo
   };
 }
 export type ReadRepresentation = { readonly payload: Uint8Array; readonly etag: string };
+export type UnchangedRead = { readonly payload: null; readonly etag: string };
 // The ETag, gzip threshold and response body all use the same serialized bytes.
 export async function prepareReadRepresentation(data: unknown): Promise<ReadRepresentation> {
   const body: Record<string, unknown> = { success: true };
@@ -233,7 +234,7 @@ export async function prepareReadRepresentation(data: unknown): Promise<ReadRepr
 }
 export function conditionalReadResponse(
   request: Request,
-  { payload, etag }: ReadRepresentation,
+  { payload, etag }: ReadRepresentation | UnchangedRead,
   envOrigin?: string,
   requestOrigin?: string,
   extraHeaders?: Record<string, string>
@@ -248,6 +249,7 @@ export function conditionalReadResponse(
   if (etagMatches(request.headers.get('If-None-Match'), etag)) {
     return new Response(null, { status: 304, headers });
   }
+  if (!payload) throw new Error('Conditional read requires a matching ETag');
   const encoding = negotiateEncoding(request.headers.get('Accept-Encoding'));
   if (!encoding.gzip && !encoding.identity) {
     return errorResponse('no_acceptable_encoding', 406, envOrigin, requestOrigin, {

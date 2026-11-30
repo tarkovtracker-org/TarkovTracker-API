@@ -199,6 +199,12 @@ sequenceDiagram
   combined. Entries are scoped by database, user, mode, and season. Every request still goes through
   authentication, quota enforcement, and the normal source reads. Any change to the progress row,
   edition, display name, or catalog/alias snapshot regenerates the representation.
+- With `PROGRESS_READ_REVISION_ENABLED=true`, the solo route instead keeps up to 512 prior validators
+  per isolate. After authentication and quota enforcement, a known ETag can use the
+  `read_api_progress` RPC to compare the row revision and edition without returning the progress
+  JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
+  invalidated validators use the full data from the same RPC and regenerate the payload ETag.
+  Team progress uses the existing path.
 - Read responses are `private` (token-scoped) — no shared/edge caching of authenticated progress.
 - The ETag digest and the gzip decision both derive from the same serialized UTF-8 payload bytes,
   so the validator and the payload can never disagree. The wire body is those bytes uncompressed,
