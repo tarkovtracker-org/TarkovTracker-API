@@ -57,6 +57,10 @@ Edge Function; this Worker only validates them. Facts clients rely on:
 - At most 3 active tokens per account (database trigger); creation is limited to 3 per hour.
   Renaming changes only the token's `note`.
 
+API token activity uses the reported User-Agent product as the client label. Browser requests from
+the exact origin `https://tarkov.dev` appear as `tarkov.dev`. The label is for activity reporting
+only.
+
 ## Rate limits
 
 Daily quotas are per account (not per token), reset at 00:00 UTC, and count authenticated
