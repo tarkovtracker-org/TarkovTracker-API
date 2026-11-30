@@ -52,13 +52,11 @@ describe('revisioned progress validation', () => {
         await handleRevisionedGetProgress(env, token, etag)
       );
     expect((await response(initial.etag)).status).toBe(304);
-
     vi.mocked(getUserDisplayName).mockResolvedValue('After');
     const renamed = await response(initial.etag);
     expect(renamed.status).toBe(200);
     await expect(renamed.json()).resolves.toMatchObject({ data: { displayName: 'After' } });
     const current = renamed.headers.get('ETag')!;
-
     vi.mocked(getTasks).mockResolvedValue([]);
     expect((await response(current)).status).toBe(304);
     vi.mocked(getHideoutStations).mockResolvedValue([]);
