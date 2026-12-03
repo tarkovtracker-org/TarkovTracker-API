@@ -513,8 +513,19 @@ describe('api-gateway workerd smoke', () => {
       false
     );
   }, 30_000);
-  it('shares catalog I/O across requests after the initiating client disconnects', async () => {
+  it.each([
+    { resource: 'catalog', enableAliases: false, expectedLoads: 2 },
+    { resource: 'alias manifest', enableAliases: true, expectedLoads: 1 },
+  ])('shares $resource I/O across requests after the initiating client disconnects', async ({
+    enableAliases,
+    expectedLoads,
+  }) => {
     if (!harness) throw new Error('Test harness did not start');
+    if (enableAliases) {
+      await harness.close();
+      harness = makeHarness(true);
+      await harness.listen();
+    }
     const requests: OutboundRequest[] = [];
     const unhandledUrls: string[] = [];
     const outbound = createOutboundFetchMock(requests, unhandledUrls);
@@ -522,18 +533,20 @@ describe('api-gateway workerd smoke', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let catalogRequests = 0;
-    // Tasks + hideout: the initiating request's shared catalog loads have reached upstream.
-    const catalogLoadsStarted = createCountLatch(2);
+    let sharedRequests = 0;
+    const sharedLoadsStarted = createCountLatch(expectedLoads);
     // Initiator + 8 followers have each issued their progress read upstream.
     const progressReadsStarted = createCountLatch(9);
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = requestUrl(input);
-        if (url.startsWith('https://json.tarkov.dev/')) {
-          catalogRequests++;
-          catalogLoadsStarted.arrive();
+        const shared = enableAliases
+          ? url.endsWith('/rpc/get_progress_task_id_aliases')
+          : url.startsWith('https://json.tarkov.dev/');
+        if (shared) {
+          sharedRequests++;
+          sharedLoadsStarted.arrive();
           await gate;
         }
         if (url.includes('/user_game_mode_progress?')) progressReadsStarted.arrive();
@@ -555,8 +568,8 @@ describe('api-gateway workerd smoke', () => {
     );
     const followers: Promise<unknown>[] = [];
     try {
-      // Both shared catalog loads are registered and held upstream before any follower exists.
-      await latchBeforeSettlement(catalogLoadsStarted.reached, [first]);
+      // The shared loads are registered and held upstream before any follower exists.
+      await latchBeforeSettlement(sharedLoadsStarted.reached, [first]);
       const others = Array.from({ length: 8 }, () =>
         harness!.getWorker().fetch('https://api.tarkovtracker.org/progress', { headers })
       );
@@ -564,8 +577,8 @@ describe('api-gateway workerd smoke', () => {
       // Every follower has passed auth and issued its progress read before the initiating
       // client disconnects.
       await latchBeforeSettlement(progressReadsStarted.reached, [first, ...others]);
-      // No follower started its own catalog load before the disconnect.
-      expect(catalogRequests).toBe(2);
+      // No follower started a duplicate shared load before the disconnect.
+      expect(sharedRequests).toBe(expectedLoads);
       controller.abort();
       expect(await cancellation).toBe('aborted');
       release();
@@ -577,10 +590,10 @@ describe('api-gateway workerd smoke', () => {
           meta: { gameMode: 'seasonal' },
         });
       }
-      expect(catalogRequests).toBe(2);
+      expect(sharedRequests).toBe(expectedLoads);
       expect(unhandledUrls).toEqual([]);
       expect(requests.some(({ url }) => url.includes('/rpc/get_progress_task_id_aliases'))).toBe(
-        false
+        enableAliases
       );
     } finally {
       release();
