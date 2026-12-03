@@ -5,7 +5,7 @@ import {
 import { waitUntil } from 'cloudflare:workers';
 import { CatalogUnavailableError } from './catalog-error';
 import { loadCatalogSnapshot } from './catalog-cache';
-import { getMemoryCache, setMemoryCache } from '../utils/memory-cache';
+import { catalogMemoryCache } from '../utils/memory-cache';
 import { prepareTaskCatalog } from '../utils/task-catalog';
 import { TARKOVTRACKER_USER_AGENT } from '../utils/userAgent';
 import type { GameMode, TarkovHideoutStation, TarkovTask } from '../types';
@@ -18,7 +18,7 @@ function loadCatalog<T>(
   inFlight: Map<string, Promise<T[]>>,
   load: () => Promise<T[]>
 ): Promise<T[]> {
-  const cached = getMemoryCache<T[]>(key);
+  const cached = catalogMemoryCache.get<T[]>(key);
   if (cached) return Promise.resolve(cached);
   const existing = inFlight.get(key);
   if (existing) return existing;
@@ -173,7 +173,7 @@ export function getTasks(gameMode: GameMode): Promise<TarkovTask[]> {
       isNormalizedTask
     );
     prepareTaskCatalog(snapshot.value);
-    setMemoryCache(cacheKey, snapshot.value, (snapshot.expiresAt - Date.now()) / 1000);
+    catalogMemoryCache.set(cacheKey, snapshot.value, (snapshot.expiresAt - Date.now()) / 1000);
     return snapshot.value;
   });
 }
@@ -236,7 +236,7 @@ export function getHideoutStations(gameMode: GameMode): Promise<TarkovHideoutSta
       () => fetchHideoutStations(apiGameMode),
       isNormalizedHideout
     );
-    setMemoryCache(cacheKey, snapshot.value, (snapshot.expiresAt - Date.now()) / 1000);
+    catalogMemoryCache.set(cacheKey, snapshot.value, (snapshot.expiresAt - Date.now()) / 1000);
     return snapshot.value;
   });
 }

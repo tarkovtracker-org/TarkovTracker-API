@@ -1,5 +1,6 @@
 import type { QuotaDecision } from '../authentication';
 import type { Env } from '../types';
+import { discardSupabaseBody, fetchSupabase } from './supabase';
 export type ActivityEndpoint =
   | 'GET /token'
   | 'GET /progress'
@@ -30,13 +31,9 @@ export async function recordRequestActivity(
   requestOrigin?: string
 ): Promise<void> {
   try {
-    const response = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/record_api_request_activity`, {
+    const response = await fetchSupabase(env, `/rest/v1/rpc/record_api_request_activity`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-        'content-type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(3000),
       body: JSON.stringify({
         p_user_id: decision.userId,
@@ -52,6 +49,7 @@ export async function recordRequestActivity(
         p_reset_at_ms: decision.resetAt,
       }),
     });
+    await discardSupabaseBody(response);
     if (!response.ok) {
       console.warn('record_api_request_activity failed', { status: response.status });
     }

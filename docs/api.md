@@ -127,6 +127,7 @@ when a level or reputation changes.
 `GET /progress` and `GET /team/progress` return a weak `ETag` derived from the response payload
 and `Cache-Control: private, max-age=15`. Send it back in `If-None-Match`; an unchanged payload
 returns `304` with an empty body. A `304` still counts against the daily quota.
+Team progress members are ordered by user ID so database row order does not affect the ETag.
 
 Bodies of 1 KiB or more are gzipped when the client accepts gzip; smaller ones are sent
 uncompressed. `gzip;q=0` is honored as a refusal; `identity;q=0` with gzip accepted forces gzip
