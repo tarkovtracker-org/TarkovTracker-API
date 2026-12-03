@@ -1,7 +1,7 @@
 import { isKnownTier, type ApiTier } from '../limits';
 import { getMemoryCache, setMemoryCache } from '../utils/memory-cache';
 import type { Env } from '../types';
-import { discardSupabaseBody, fetchSupabase } from './supabase';
+import { discardSupabaseBody, fetchSupabase, supabaseFailureReason } from './supabase';
 const TIER_CACHE_TTL_SECONDS = 60;
 const TIER_FETCH_TIMEOUT_MS = 3000;
 interface SupporterRow {
@@ -39,8 +39,8 @@ export async function resolveTier(env: Env, userId: string): Promise<ApiTier> {
       await discardSupabaseBody(response);
       console.warn('resolveTier supabase error', { status: response.status });
     }
-  } catch {
-    console.warn('resolveTier failed, defaulting to free');
+  } catch (error) {
+    console.warn('resolveTier failed, defaulting to free', { reason: supabaseFailureReason(error) });
   } finally {
     clearTimeout(timeout);
   }

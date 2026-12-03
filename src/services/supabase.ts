@@ -1,10 +1,22 @@
 import type { Env } from '../types';
 export type SupabasePath = `/rest/v1/${string}` | `/auth/v1/${string}`;
 const REQUIRED_TIMEOUT_MS = 10_000;
+type TransportFailure = 'invalid_url' | 'timeout' | 'network';
+class SupabaseTransportError extends Error {
+  constructor(readonly reason: TransportFailure, message: string) {
+    super(message);
+  }
+}
+export function supabaseFailureReason(error: unknown): TransportFailure | 'unexpected_response' {
+  return error instanceof SupabaseTransportError ? error.reason : 'unexpected_response';
+}
 function supabaseUrl(base: string, path: SupabasePath): string {
   const url = URL.parse(base);
   if (!url || url.protocol !== 'https:' || url.username || url.password) {
-    throw new Error('Supabase URL must use HTTPS without embedded credentials');
+    throw new SupabaseTransportError(
+      'invalid_url',
+      'Supabase URL must use HTTPS without embedded credentials'
+    );
   }
   // Use the configured origin and path prefix. Ignore configured query strings and fragments.
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}${path}`;
@@ -18,17 +30,19 @@ export async function fetchSupabase(
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`);
   headers.set('apikey', env.SUPABASE_SERVICE_ROLE_KEY);
+  const signal = init.signal ?? AbortSignal.timeout(REQUIRED_TIMEOUT_MS);
   try {
     return await fetch(url, {
       ...init,
       headers,
       // Workerd supports manual redirects. Callers handle 3xx as unsuccessful responses.
       redirect: 'manual',
-      signal: init.signal ?? AbortSignal.timeout(REQUIRED_TIMEOUT_MS),
+      signal,
     });
   } catch {
     // Transport errors may include credential-bearing request details.
-    throw new Error('Supabase request failed');
+    if (signal.aborted) throw new SupabaseTransportError('timeout', 'Supabase request timed out');
+    throw new SupabaseTransportError('network', 'Supabase request failed');
   }
 }
 export async function discardSupabaseBody(response: Response): Promise<void> {

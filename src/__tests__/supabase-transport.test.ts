@@ -3,6 +3,8 @@ import { validateToken } from '../auth';
 import { handleUpdateLevel } from '../handlers/progress';
 import { handleGetTeamProgress } from '../handlers/team';
 import { readApiProgress } from '../services/read-api-progress';
+import { resolveTier } from '../services/supporter';
+import { recordUsage } from '../services/usage';
 import type { ApiToken, Env } from '../types';
 const env: Env = {
   API_GATEWAY_LIMITER: {} as Env['API_GATEWAY_LIMITER'],
@@ -39,12 +41,33 @@ describe('gateway Supabase transport', () => {
     expect(init?.redirect).toBe('manual');
     expect(new Headers(init?.headers).get('apikey')).toBe('test-service');
   });
-  it('rejects a non-HTTPS configuration before starting a request', async () => {
-    const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json([]));
-    vi.stubGlobal('fetch', upstream);
-    const result = await validateToken({ ...env, SUPABASE_URL: 'http://supabase.example' }, 'PVP_test');
-    expect(result).toMatchObject({ status: 500 });
-    expect(upstream).not.toHaveBeenCalled();
+  it.each(['http://supabase.example', 'https://example-user:example-password@supabase.example'])(
+    'rejects unsafe configuration %s before starting a request',
+    async (SUPABASE_URL) => {
+      const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json([]));
+      vi.stubGlobal('fetch', upstream);
+      const result = await validateToken({ ...env, SUPABASE_URL }, 'PVP_test');
+      expect(result).toMatchObject({ status: 500 });
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
+  it('logs diagnostic reason codes for optional calls without raw request errors', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('sensitive request details')));
+    const invalid = { ...env, SUPABASE_URL: 'http://supabase.example' };
+    await expect(resolveTier(invalid, 'test-transport-user')).resolves.toBe('free');
+    await recordUsage(env, {
+      userId: token.user_id,
+      tokenId: token.token_id,
+      tier: 'free',
+      kind: 'read',
+      throttled: false,
+      userAgent: null,
+    });
+    expect(warn.mock.calls).toEqual([
+      ['resolveTier failed, defaulting to free', { reason: 'invalid_url' }],
+      ['recordUsage unavailable', { reason: 'network' }],
+    ]);
   });
   it('cancels the unread body of an unsuccessful token lookup', async () => {
     const cancel = vi.fn();

@@ -1,6 +1,6 @@
 import type { ApiTier } from '../limits';
 import type { Env } from '../types';
-import { discardSupabaseBody, fetchSupabase } from './supabase';
+import { discardSupabaseBody, fetchSupabase, supabaseFailureReason } from './supabase';
 const USAGE_RPC_TIMEOUT_MS = 3000;
 export interface UsageRecord {
   userId: string;
@@ -45,7 +45,7 @@ export async function recordUsage(env: Env, record: UsageRecord): Promise<void> 
     if (!response.ok) {
       console.warn('recordUsage failed', { status: response.status });
     }
-  } catch {
-    console.warn('recordUsage unavailable');
+  } catch (error) {
+    console.warn('recordUsage unavailable', { reason: supabaseFailureReason(error) });
   }
 }
