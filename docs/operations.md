@@ -40,6 +40,11 @@ until its PR merges.
 Secrets live only in the Worker's secret store; `.env.example` lists names for local typing.
 Never commit values.
 
+`SUPABASE_URL` must use HTTPS and contain no URL credentials. The gateway preserves its path
+prefix, discards query strings and fragments from the configured URL, and never follows upstream
+redirects. Required Supabase requests have a 10-second deadline. Optional accounting, tier and
+display-name requests retain their 3-second deadlines, and alias-manifest reads retain 5 seconds.
+
 ## Before merging a deploying change
 
 - **Secrets.** If the change relies on a secret (for example `IP_HASH_SECRET` for non-null
