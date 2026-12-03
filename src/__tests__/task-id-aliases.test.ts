@@ -89,20 +89,60 @@ describe('authoritative task identity manifests', () => {
     expect(next).toEqual(changed.modes.regular);
     expect(await getTaskIdAliases(env, 'seasonal')).toBe(seasonal);
   });
+  it('retains completed snapshots for separate configured Supabase paths', async () => {
+    const other = { ...env, SUPABASE_URL: 'https://aliases.example/second-project' };
+    const otherFixture = structuredClone(fixture);
+    otherFixture.modes.regular.objectives.placeholder_honest_review_obj01.id =
+      '0123456789abcdef01234567';
+    const fetchMock = vi.fn<typeof fetch>(async (url) =>
+      Response.json(String(url).startsWith(other.SUPABASE_URL) ? otherFixture : fixture)
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { getTaskIdAliases } = await import('../services/task-id-aliases');
+    const [first, second] = await Promise.all([
+      getTaskIdAliases(env, 'pvp'),
+      getTaskIdAliases(other, 'pvp'),
+    ]);
+    expect(first).toEqual(fixture.modes.regular);
+    expect(second).toEqual(otherFixture.modes.regular);
+    expect(await getTaskIdAliases(env, 'pvp')).toBe(first);
+    expect(await getTaskIdAliases(other, 'pvp')).toBe(second);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('bounds the number of retained Supabase sources', async () => {
+    const fetchMock = vi.fn(async () => Response.json(fixture));
+    vi.stubGlobal('fetch', fetchMock);
+    const { getTaskIdAliases } = await import('../services/task-id-aliases');
+    const first = await getTaskIdAliases(env, 'pvp');
+    for (let i = 0; i < 4; i++) {
+      await getTaskIdAliases({ ...env, SUPABASE_URL: `${env.SUPABASE_URL}/project-${i}` }, 'pvp');
+    }
+    expect(await getTaskIdAliases(env, 'pvp')).not.toBe(first);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
   it.each([
     { name: 'HTTP failure', reply: () => new Response('unavailable', { status: 503 }) },
     { name: 'invalid manifest', reply: () => Response.json({}) },
     { name: 'oversized manifest', reply: () => new Response(' '.repeat(256 * 1024 + 1)) },
     {
       name: 'timeout',
-      reply: () => {
-        throw new DOMException('timed out', 'TimeoutError');
+      reply: async (signal?: AbortSignal | null) => {
+        if (!signal) throw new Error('Missing timeout signal');
+        signal.throwIfAborted();
+        return await new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
       },
     },
-  ])('shares a $name and permits a new attempt after it', async ({ reply }) => {
+  ])('shares a $name and permits a new attempt after it', async ({ name, reply }) => {
+    const actualTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout =
+      name === 'timeout'
+        ? vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => actualTimeout(5))
+        : undefined;
     const fetchMock = vi
-      .fn()
-      .mockImplementationOnce(async () => reply())
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async (_url, init) => reply(init?.signal))
       .mockImplementation(async () => Response.json(fixture));
     vi.stubGlobal('fetch', fetchMock);
     const { getTaskIdAliases } = await import('../services/task-id-aliases');
@@ -112,6 +152,10 @@ describe('authoritative task identity manifests', () => {
     ]);
     expect(failures.map(({ status }) => status)).toEqual(['rejected', 'rejected']);
     expect(fetchMock).toHaveBeenCalledOnce();
+    if (timeout) {
+      expect(timeout).toHaveBeenCalledWith(5000);
+      expect(fetchMock.mock.calls[0][1]?.signal?.reason).toMatchObject({ name: 'TimeoutError' });
+    }
     await expect(getTaskIdAliases(env, 'pvp')).resolves.toEqual(fixture.modes.regular);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

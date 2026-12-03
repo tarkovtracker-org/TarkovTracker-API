@@ -12,8 +12,9 @@ import { waitUntil } from 'cloudflare:workers';
 import type { Env, GameMode } from '../types';
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const CACHE_MS = 60_000;
+const MAX_CACHED_SOURCES = 4;
 const disabledAliases = freezeManifest(emptyTaskIdAliases());
-let cached: { origin: string; expiresAt: number; value: TaskIdAliases } | undefined;
+const cachedManifests = new Map<string, { expiresAt: number; value: TaskIdAliases }>();
 const refreshes = new Map<string, Promise<TaskIdAliases>>();
 function sameMapping(current: TaskIdAliasMapping, next: TaskIdAliasMapping): boolean {
   const tasks = Object.entries(next.tasks);
@@ -99,16 +100,21 @@ async function fetchManifest(env: Env): Promise<TaskIdAliases> {
   });
   return readManifest(response);
 }
-function refreshManifest(env: Env, origin: string): Promise<TaskIdAliases> {
+function refreshManifest(env: Env, source: string): Promise<TaskIdAliases> {
   const pending = fetchManifest(env)
     .then((manifest) => {
-      const previous = cached?.origin === origin ? cached.value : undefined;
+      const previous = cachedManifests.get(source)?.value;
       const value = freezeManifest(manifest, previous);
-      cached = { origin, expiresAt: Date.now() + CACHE_MS, value };
+      cachedManifests.delete(source);
+      if (cachedManifests.size >= MAX_CACHED_SOURCES) {
+        const oldest = cachedManifests.keys().next().value;
+        if (oldest !== undefined) cachedManifests.delete(oldest);
+      }
+      cachedManifests.set(source, { expiresAt: Date.now() + CACHE_MS, value });
       return value;
     })
-    .finally(() => refreshes.delete(origin));
-  refreshes.set(origin, pending);
+    .finally(() => refreshes.delete(source));
+  refreshes.set(source, pending);
   // Keep the request that owns the upstream response alive while other callers await its data.
   waitUntil(pending.catch(() => {}));
   return pending;
@@ -117,10 +123,11 @@ function refreshManifest(env: Env, origin: string): Promise<TaskIdAliases> {
 export async function getTaskIdAliases(env: Env, mode: GameMode): Promise<TaskIdAliasMapping> {
   const aliasMode = taskAliasMode(mode);
   if (env.TASK_ID_ALIASES_ENABLED !== 'true') return disabledAliases.modes[aliasMode];
-  const origin = env.SUPABASE_URL;
-  if (cached?.origin === origin && cached.expiresAt > Date.now()) {
+  const source = env.SUPABASE_URL;
+  const cached = cachedManifests.get(source);
+  if (cached && cached.expiresAt > Date.now()) {
     return cached.value.modes[aliasMode];
   }
-  const manifest = await (refreshes.get(origin) ?? refreshManifest(env, origin));
+  const manifest = await (refreshes.get(source) ?? refreshManifest(env, source));
   return manifest.modes[aliasMode];
 }
