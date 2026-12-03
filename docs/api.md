@@ -84,11 +84,14 @@ infrastructure protection, not a customer quota, and is not advertised as a per-
 Authentication and the quota check run before input validation, so a malformed request from an
 unauthenticated or over-quota client returns `401`/`429`, not `400`. Responses with a quota
 decision carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix
-seconds); authorized validation `400`s carry them too. A denial returns `429` with `Retry-After`
+seconds), including validation `400`s and downstream `500`s after quota admission. A denial returns `429` with `Retry-After`
 (free-tier bodies include an upgrade link). Abuse-gate `429`s carry only `Retry-After`. When the
 quota service is unavailable the request is served without `X-RateLimit-*` headers (fail open).
 
 ## Progress write validation
+
+The level path segment must decode to ASCII decimal digits representing a value from 1 through 79.
+Authentication, permissions and quota enforcement precede decoding and validation.
 
 Task, objective and batch JSON bodies are limited to 262144 bytes (256 KiB), counted from the
 request stream before JSON decoding, independently of `Content-Length`. Larger bodies return
