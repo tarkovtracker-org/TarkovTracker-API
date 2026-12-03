@@ -116,7 +116,9 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
 1. Deploy the reviewed API change through the existing approved workflow first. Verify the active
    immutable version at 100%, `v1`, API/Pages bindings, normal authenticated read/write quota headers
    and a normal Pages limiter flow. Use designated test credentials and ordinary traffic; do not
-   deliberately exhaust quotas. Keep deployment/build changes frozen during each maintenance batch.
+   deliberately exhaust quotas. Both the maintenance service and every Durable Object check that
+   their executing version matches the expected UUID before accessing storage. A rollout can
+   interrupt cleanup while normal deployments continue.
 2. Use pinned Node/pnpm and `pnpm install --frozen-lockfile`. Provision an account-scoped
    `CLOUDFLARE_API_TOKEN` through the approved secret mechanism, never command arguments or chat.
    It must permit account details, Workers/DO metadata reads and the remote service-binding session
@@ -142,7 +144,7 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
    inputs and a temporary remote **service** binding to the named `LimiterMaintenance` entrypoint.
    No operator Worker is deployed or public maintenance route added. Direct remote DO proxies are
    unsupported by pinned Wrangler; do not substitute one or invoke normal limiter fetch as a probe.
-4. Review the aggregate receipt: `mode`, `listed`, `candidates`, `processed`, bounded
+4. Review the aggregate receipt: `version`, `mode`, `listed`, `candidates`, `processed`, bounded
    `category:status` counts and `nextCursor`. It contains no object IDs, state, users or IPs. `eligible`
    is a point-in-time classification, not a deletion approval or legacy-object count. After cleanup
    approval, apply to the same page start (omit `--cursor` for the first page):
@@ -151,19 +153,24 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
    node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 100 --apply
    ```
 
-   Apply repeats deployment/binding identity checks after listing; every object independently
-   reclassifies its current state under serialization with consumption and alarms. Active quotas,
-   unknown shapes and extra KV/SQL schema remain untouched. For a later separately reviewed bounded
-   page, add `--cursor '<previous-nextCursor>'` to both dry-run and apply. Never build an unlimited
-   pagination loop. Listing and storage reclamation are eventually observable; a cursor or a
+   Apply repeats deployment/binding identity checks after listing. The service processes up to four
+   unique objects together and waits for all of them before starting another group. Each object checks
+   the executing version, then reclassifies its current state under serialization with consumption
+   and alarms. Active quotas, unknown shapes and extra KV/SQL schema remain untouched.
+   For a later separately reviewed bounded page, add `--cursor '<previous-nextCursor>'` to both
+   dry-run and apply. Never build an unlimited pagination loop. Listing and storage reclamation
+   are eventually observable. A cursor or a
    `hasStoredData` flag is not proof of orphan status or a namespace total.
-5. A reported object error stops the batch immediately and returns a partial aggregate receipt with
-   nonzero exit status. Connection/readback/receipt errors also stop; no further objects are called.
+5. A reported object error stops further groups and returns a partial aggregate receipt for the
+   calls that were already in flight, with a nonzero exit status. Connection/readback/receipt errors
+   also stop. Treat an old Worker or Durable Object build during rollout as a failed batch.
    Transport failures can leave the last operation's outcome unknown and may produce no receipt.
    Retain the command error/output and any receipt, then rerun a bounded dry-run from the same
    **input** cursor before deciding on another apply. Do not
-   advance to `nextCursor` after an error or retry destructive batches blindly. Identity readbacks
-   are not atomic with RPC calls; the deployment freeze is part of the operational boundary.
+   advance to `nextCursor` after an error or retry destructive batches blindly. After a rollout,
+   verify the new build, namespace, and normal API/Pages behavior before dry-running the same input
+   cursor against the new UUID. Pages-only releases can proceed when the shared binding is intact
+   and the normal limiter flow still works.
    If proxy shutdown fails after a validated result, the receipt is still printed with
    `cleanupFailed: true` and a nonzero exit status; retain its deletion counts.
 6. After each batch, verify the deployed version and shared bindings again, ordinary API read/write
@@ -172,8 +179,19 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
    scope still unexamined in #16. Close only with operational evidence or an explicit evidence-backed
    disposition. This procedure cannot reconstruct exact legacy key names from opaque IDs.
 
-Stop further batches to roll back maintenance. A Worker code rollback removes the new RPC/service
-but **does not restore deleted DO storage**. `deleteAll()` deallocates the object's database; do not
+Before the parallel runner's first production release, time a dry run from the saved cursor using
+the prior serial runner. After release and version readback, run the 25-object canary at that same
+page start:
+
+   ```powershell
+node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 25 --cursor $savedCursor
+   ```
+
+Omit `--cursor $savedCursor` on the first page. After separate apply approval, add `--apply` to the same
+command. Compare elapsed time and confirm quota continuity and receipts before expanding the sweep.
+
+Stop further batches before rolling back the Worker. **Deleted DO storage cannot be restored by
+rolling back code.** `deleteAll()` deallocates the object's database; do not
 promise PITR after deletion. Any recovery needs separate approval and verified platform recovery
 capabilities and can overwrite quotas consumed since the restore point. The safety boundary is
 proof of expiry before deletion, not a reversible quota reset. No namespace migration or mass

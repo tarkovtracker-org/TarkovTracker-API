@@ -1,8 +1,22 @@
 import gateway from '../../../index';
+import type { LimiterMaintenanceOptions } from '../../../limiterMaintenance';
+import { LimiterMaintenance as Maintenance } from '../../../limiterMaintenanceService';
 import { ApiGatewayRateLimiter as Limiter } from '../../../rateLimiter';
-export { LimiterMaintenance } from '../../../limiterMaintenanceService';
+export class LimiterMaintenance extends Maintenance {
+  versionForTest(): string | undefined {
+    return this.env.CF_VERSION_METADATA?.id;
+  }
+}
 // Test-only storage access. This subclass is never exported by src/index.ts.
 export class ApiGatewayRateLimiter extends Limiter {
+  async maintenanceErrorForTest(options: LimiterMaintenanceOptions): Promise<string | null> {
+    try {
+      await this.maintainExpiredState(options);
+      return null;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
   async seed(value: unknown, extra: 'kv' | 'sql' | null = null): Promise<void> {
     if (value !== undefined) await this.ctx.storage.put('state', value);
     if (extra === 'kv') await this.ctx.storage.put('unrecognized', 'keep');

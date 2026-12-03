@@ -7,6 +7,7 @@ export type MaintenanceOptions = {
   apply: boolean;
 };
 export type MaintenanceReceipt = {
+  version: string;
   mode: 'apply' | 'dry-run';
   listed: number;
   candidates: number;
@@ -30,7 +31,9 @@ export function reportFailure(error: unknown): void;
 export function runMaintenance(options: MaintenanceOptions, dependencies: {
   request: (path: string) => Promise<unknown>;
   connect: (config: ReturnType<typeof proxyConfig>) => Promise<{
-    service: { runBatch(ids: string[], options: { apply: boolean }): Promise<{ processed: number; counts: Record<string, number> }> };
+    service: { runBatch(ids: string[], options: { expectedVersion: string; apply: boolean }): Promise<{
+      version: string; processed: number; counts: Record<string, number>;
+    }> };
     dispose(): Promise<void>;
   }>;
 }): Promise<MaintenanceReceipt>;
