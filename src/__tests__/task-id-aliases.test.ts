@@ -9,6 +9,7 @@ const env = {
 beforeEach(() => vi.resetModules());
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 describe('authoritative task identity manifests', () => {
@@ -35,6 +36,92 @@ describe('authoritative task identity manifests', () => {
     fetchMock.mockImplementationOnce(async () => new Response('unavailable', { status: 503 }));
     await expect(getTaskIdAliases(env, 'pvp')).rejects.toThrow('unavailable');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('shares one frozen snapshot across concurrent callers and equivalent refreshes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const reordered = structuredClone(fixture);
+    const objectives = Object.entries(reordered.modes.regular.objectives);
+    reordered.modes.regular.objectives = Object.fromEntries(
+      objectives.reverse()
+    ) as typeof reordered.modes.regular.objectives;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(async () => Response.json(fixture))
+      .mockImplementation(async () => Response.json(reordered));
+    vi.stubGlobal('fetch', fetchMock);
+    const { getTaskIdAliases } = await import('../services/task-id-aliases');
+    const getConcurrently = () =>
+      Promise.all([
+        getTaskIdAliases(env, 'pvp'),
+        getTaskIdAliases(env, 'pvp'),
+        getTaskIdAliases(env, 'seasonal'),
+      ]);
+    const [first, sameMode, seasonal] = await getConcurrently();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(sameMode).toBe(first);
+    expect(seasonal).not.toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first.tasks)).toBe(true);
+    expect(Object.isFrozen(first.objectives)).toBe(true);
+    expect(Object.values(first.objectives).every(Object.isFrozen)).toBe(true);
+    vi.setSystemTime(Date.now() + 60_001);
+    const [refreshed, peer, refreshedSeasonal] = await getConcurrently();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(refreshed).toBe(first);
+    expect(peer).toBe(first);
+    expect(refreshedSeasonal).toBe(seasonal);
+  });
+  it('publishes changed aliases and retains references for unaffected modes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const changed = structuredClone(fixture);
+    changed.modes.regular.objectives.placeholder_honest_review_obj01.id = '0123456789abcdef01234567';
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(async () => Response.json(fixture))
+      .mockImplementation(async () => Response.json(changed));
+    vi.stubGlobal('fetch', fetchMock);
+    const { getTaskIdAliases } = await import('../services/task-id-aliases');
+    const first = await getTaskIdAliases(env, 'pvp');
+    const seasonal = await getTaskIdAliases(env, 'seasonal');
+    vi.setSystemTime(Date.now() + 60_001);
+    const next = await getTaskIdAliases(env, 'pvp');
+    expect(next).not.toBe(first);
+    expect(next).toEqual(changed.modes.regular);
+    expect(await getTaskIdAliases(env, 'seasonal')).toBe(seasonal);
+  });
+  it.each([
+    { name: 'HTTP failure', reply: () => new Response('unavailable', { status: 503 }) },
+    { name: 'invalid manifest', reply: () => Response.json({}) },
+    { name: 'oversized manifest', reply: () => new Response(' '.repeat(256 * 1024 + 1)) },
+    {
+      name: 'timeout',
+      reply: () => {
+        throw new DOMException('timed out', 'TimeoutError');
+      },
+    },
+  ])('shares a $name and permits a new attempt after it', async ({ reply }) => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(async () => reply())
+      .mockImplementation(async () => Response.json(fixture));
+    vi.stubGlobal('fetch', fetchMock);
+    const { getTaskIdAliases } = await import('../services/task-id-aliases');
+    const failures = await Promise.allSettled([
+      getTaskIdAliases(env, 'pvp'),
+      getTaskIdAliases(env, 'pve'),
+    ]);
+    expect(failures.map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await expect(getTaskIdAliases(env, 'pvp')).resolves.toEqual(fixture.modes.regular);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('cancels the body of a failed manifest request', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream({ cancel });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 503 })));
+    const { getTaskIdAliases } = await import('../services/task-id-aliases');
+    await expect(getTaskIdAliases(env, 'pvp')).rejects.toThrow('unavailable');
+    expect(cancel).toHaveBeenCalledOnce();
   });
   it.each([{}, { ...fixture, schemaVersion: 2 }])(
     'fails closed for an invalid manifest %j',
