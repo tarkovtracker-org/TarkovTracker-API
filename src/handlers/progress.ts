@@ -13,6 +13,12 @@ import { getTasks, getHideoutStations } from '../services/tarkov';
 import { etagMatches, prepareReadRepresentation } from '../responses';
 import type { ReadRepresentation, UnchangedRead } from '../responses';
 import { readApiProgress } from '../services/read-api-progress';
+import {
+  discardSupabaseBody,
+  fetchSupabase,
+  fetchSupabaseJson,
+  requireSupabaseOk,
+} from '../services/supabase';
 import { getGameModeSeasonNumber } from '../utils/gameMode';
 import { logger } from '../utils/logger';
 import { ProgressInputError } from '../utils/progress-input';
@@ -96,13 +102,9 @@ async function mergeProgressData(
     p_task_objectives: payload.taskObjectives ?? null,
     p_set: payload.set ?? null,
   });
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/merge_progress_data`, {
+  const res = await fetchSupabase(env, `/rest/v1/rpc/merge_progress_data`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-      'Content-Type': 'application/json',
-    },
+    headers: { 'Content-Type': 'application/json' },
     body,
   });
   const logEntry = {
@@ -115,6 +117,7 @@ async function mergeProgressData(
     durationMs: Date.now() - startedAt,
   };
   if (!res.ok) {
+    await discardSupabaseBody(res);
     logger.error('progress write failed', logEntry);
     throw new Error(`Failed to save progress update (HTTP ${res.status})`);
   }
@@ -130,10 +133,6 @@ const getProgressDataField = (gameMode: GameMode): ProgressDataField => {
   if (gameMode === 'seasonal') return 'seasonal_data';
   return 'pvp_data';
 };
-const getServiceHeaders = (env: Env) => ({
-  Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-  apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-});
 /** Row shape selected from the materialized per-mode progress table. */
 interface ProgressModeRowFragment {
   progress_data: UserProgressModeRow['progress_data'];
@@ -153,18 +152,14 @@ async function fetchProgressRowPair(
   gameEdition: number;
   modeText: string;
 }> {
-  const modeUrl = `${env.SUPABASE_URL}/rest/v1/user_game_mode_progress?user_id=eq.${userId}&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=user_id,progress_data&limit=1`;
-  const metadataUrl = `${env.SUPABASE_URL}/rest/v1/user_progress?user_id=eq.${userId}&select=user_id,game_edition&limit=1`;
-  const [modeResponse, metadataResponse] = await Promise.all([
-    fetch(modeUrl, { headers: getServiceHeaders(env) }),
-    fetch(metadataUrl, { headers: getServiceHeaders(env) }),
-  ]);
-  if (!modeResponse.ok || !metadataResponse.ok) {
-    throw new Error('Failed to fetch user progress');
-  }
+  const modePath = `/rest/v1/user_game_mode_progress?user_id=eq.${userId}&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=user_id,progress_data&limit=1` as const;
+  const metadataPath = `/rest/v1/user_progress?user_id=eq.${userId}&select=user_id,game_edition&limit=1` as const;
+  const message = 'Failed to fetch user progress';
   const [modeText, metadataRows] = await Promise.all([
-    modeResponse.text(),
-    metadataResponse.json<ProgressMetadataRow[]>(),
+    fetchSupabase(env, modePath).then(async (response) =>
+      (await requireSupabaseOk(response, message)).text()
+    ),
+    fetchSupabaseJson<ProgressMetadataRow[]>(env, metadataPath, message),
   ]);
   return { modeText, gameEdition: metadataRows[0]?.game_edition ?? 1 };
 }
@@ -178,14 +173,12 @@ async function fetchCurrentProgressData(
   gameMode: GameMode
 ): Promise<Record<string, unknown>> {
   const seasonNumber = await getGameModeSeasonNumber(env, gameMode);
-  const modeUrl = `${env.SUPABASE_URL}/rest/v1/user_game_mode_progress?user_id=eq.${userId}&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=progress_data&limit=1`;
-  const modeResponse = await fetch(modeUrl, {
-    headers: getServiceHeaders(env),
-  });
-  if (!modeResponse.ok) throw new Error('Failed to fetch user progress');
-  const modeRows = (await modeResponse.json()) as Array<{
-    progress_data: Record<string, unknown> | null;
-  }>;
+  const modePath = `/rest/v1/user_game_mode_progress?user_id=eq.${userId}&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=progress_data&limit=1` as const;
+  const modeRows = await fetchSupabaseJson<Array<{ progress_data: Record<string, unknown> | null }>>(
+    env,
+    modePath,
+    'Failed to fetch user progress'
+  );
   const modeProgress = modeRows[0]?.progress_data ?? null;
   return hasMaterializedProgress(modeProgress) ? asProgressRecord(modeProgress) : {};
 }
