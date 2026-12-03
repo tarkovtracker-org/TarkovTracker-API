@@ -550,6 +550,104 @@ describe('api-gateway', () => {
     expect(retryAfter).toBeGreaterThan(0);
     expect(retryAfter).toBeLessThanOrEqual(31);
   });
+  describe('level updates and quota response contracts', () => {
+    const levelRequest = (segment: string, mode?: GameMode) =>
+      buildRequest(`/progress/level/${segment}`, {
+        method: 'POST',
+        headers: mode === undefined ? undefined : { Authorization: bearerForMode(mode) },
+      });
+    const quotaHeaders = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'];
+    it.each([
+      ['pvp', '1', 1, 'pvp_data'],
+      ['pve', '79', 79, 'pve_data'],
+      ['seasonal', '%31', 1, 'seasonal_data'],
+    ] as const)('updates %s levels through the correct field', async (mode, segment, level, field) => {
+      const onMerge = vi.fn();
+      vi.stubGlobal('fetch', createBaseFetchMock({ gameMode: mode, onMerge }));
+      const result = await worker.fetch(levelRequest(segment, mode), BASE_ENV);
+      expect(result.status).toBe(200);
+      await expect(result.json()).resolves.toMatchObject({ data: { level } });
+      expect(onMerge).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ p_field: field, p_set: { level } })
+      );
+      for (const header of quotaHeaders) expect(result.headers.get(header)).toMatch(/^\d+$/);
+    });
+    it.each(['0', '80', '-1', 'abc', '1.5', '%20', '1%20', '1%0A', '1x', '%ZZ'])(
+      'rejects an admitted invalid level %s with quota headers',
+      async (segment) => {
+        const onMerge = vi.fn();
+        vi.stubGlobal('fetch', createBaseFetchMock({ onMerge }));
+        const result = await worker.fetch(levelRequest(segment, 'pvp'), BASE_ENV);
+        expect(result.status).toBe(400);
+        await expect(result.json()).resolves.toMatchObject({
+          error: 'Invalid level value (must be 1-79)',
+        });
+        for (const header of quotaHeaders) expect(result.headers.get(header)).toMatch(/^\d+$/);
+        expect(onMerge).not.toHaveBeenCalled();
+      }
+    );
+    it('runs authentication, permission and quota checks before level validation', async () => {
+      const onMerge = vi.fn();
+      vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'], onMerge }));
+      expect((await worker.fetch(levelRequest('%ZZ'), BASE_ENV)).status).toBe(401);
+      expect((await worker.fetch(levelRequest('%ZZ', 'pvp'), BASE_ENV)).status).toBe(403);
+      vi.stubGlobal('fetch', createBaseFetchMock({ onMerge }));
+      const response = await worker.fetch(levelRequest('%ZZ', 'pvp'), {
+        ...BASE_ENV,
+        API_GATEWAY_LIMITER: makeLimiter({ allowed: false, remaining: 0 }),
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get('X-RateLimit-Remaining')).toBe('0');
+      expect(onMerge).not.toHaveBeenCalled();
+    });
+    it('preserves quota headers when a write fails after admission', async () => {
+      vi.stubGlobal('fetch', createBaseFetchMock({ mergeResult: '0' }));
+      const response = await worker.fetch(levelRequest('1', 'pvp'), BASE_ENV);
+      expect(response.status).toBe(500);
+      for (const header of quotaHeaders) expect(response.headers.get(header)).toMatch(/^\d+$/);
+    });
+    it('omits quota headers on 500 responses before admission or when quota fails open', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+      const before = await worker.fetch(levelRequest('1', 'pvp'), BASE_ENV);
+      expect(before.status).toBe(500);
+      vi.stubGlobal('fetch', createBaseFetchMock({ mergeResult: '0' }));
+      const failOpen = await worker.fetch(levelRequest('1', 'pvp'), {
+        ...BASE_ENV,
+        API_GATEWAY_LIMITER: makeLimiter({ allowed: true, remaining: -1 }),
+      });
+      expect(failOpen.status).toBe(500);
+      for (const header of quotaHeaders) {
+        expect(before.headers.get(header)).toBeNull();
+        expect(failOpen.headers.get(header)).toBeNull();
+      }
+    });
+    it('publishes quota headers on every authenticated success and the objective response minimum', async () => {
+      const response = await worker.fetch(buildRequest('/openapi.json'), BASE_ENV);
+      expect(response.status).toBe(200);
+      type Operation = { responses: Record<string, { headers?: Record<string, unknown> }> };
+      const spec = await response.json<{
+        paths: Record<string, Record<string, Operation>>;
+        components: { schemas: Record<string, unknown> };
+      }>();
+      const endpoints = [
+        ['get', '/token'],
+        ['get', '/progress'],
+        ['get', '/team/progress'],
+        ['post', '/progress/level/{level}'],
+        ['post', '/progress/task/{taskId}'],
+        ['post', '/progress/task/objective/{objectiveId}'],
+        ['post', '/progress/tasks'],
+      ];
+      for (const [method, path] of endpoints) {
+        expect(Object.keys(spec.paths[path][method].responses['200'].headers ?? {})).toEqual(
+          expect.arrayContaining(quotaHeaders)
+        );
+      }
+      expect(spec.components.schemas.UpdateObjectiveResponse).toMatchObject({
+        properties: { data: { properties: { count: { minimum: 0 } } } },
+      });
+    });
+  });
   it('updates dependent tasks for single update', async () => {
     let mergePayload: MergeRpcPayload | null = null;
     const fetchMock = createBaseFetchMock({
