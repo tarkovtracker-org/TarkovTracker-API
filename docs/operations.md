@@ -179,9 +179,16 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
    scope still unexamined in #16. Close only with operational evidence or an explicit evidence-backed
    disposition. This procedure cannot reconstruct exact legacy key names from opaque IDs.
 
-For the parallel runner's first production use, start with a 10–25-object dry run and a separately
-approved apply at the same cursor and version. Compare elapsed time with serial maintenance and
-confirm quota continuity and the aggregate receipt before expanding the sweep.
+Before the parallel runner's first production release, time a dry run from the saved cursor using
+the prior serial runner. After release and version readback, run the 25-object canary at that same
+page start:
+
+   ```powershell
+node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 25 --cursor $savedCursor
+   ```
+
+Omit `--cursor $savedCursor` on the first page. After separate apply approval, add `--apply` to the same
+command. Compare elapsed time and confirm quota continuity and receipts before expanding the sweep.
 
 Stop further batches before rolling back the Worker. **Deleted DO storage cannot be restored by
 rolling back code.** `deleteAll()` deallocates the object's database; do not

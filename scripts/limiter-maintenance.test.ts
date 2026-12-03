@@ -154,7 +154,7 @@ describe('bounded maintenance runner', () => {
     await expect(runMaintenance(parseOptions(args), f)).rejects.toThrow('Invalid maintenance receipt');
     expect(f.dispose).toHaveBeenCalledOnce();
   });
-  it('preserves partial receipts with multiple in-flight failures', async () => {
+  it('preserves the cursor and counts in a validated partial receipt', async () => {
     const f = fixture();
     f.bodies.objects.result = Array.from({ length: 5 }, (_, index) => ({
       id: index.toString(16).padStart(64, '0'), hasStoredData: true,
@@ -162,7 +162,7 @@ describe('bounded maintenance runner', () => {
     const counts = { 'fixed:deleted': 2, error: 2 };
     f.runBatch.mockResolvedValueOnce({ version, processed: 2, counts });
     await expect(runMaintenance(parseOptions([...args, '--apply']), f)).resolves.toMatchObject({
-      version, candidates: 5, processed: 2, counts,
+      version, candidates: 5, processed: 2, counts, nextCursor: 'next-page',
     });
     f.runBatch.mockResolvedValueOnce({ version, processed: 2, counts: { ...counts, error: 4 } });
     await expect(runMaintenance(parseOptions([...args, '--apply']), f)).rejects.toThrow('Invalid maintenance receipt');
@@ -219,7 +219,7 @@ describe('bounded maintenance runner', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       reportFailure(new AggregateError([new Error('private request data')], 'private aggregate data'));
-      expect(error).toHaveBeenCalledExactlyOnceWith('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access. Verify the same page before retrying.');
+      expect(error).toHaveBeenCalledExactlyOnceWith('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access. Rerun a bounded dry run from the same input cursor before any apply.');
       expect(process.exitCode).toBe(1);
     } finally {
       process.exitCode = previousExitCode;

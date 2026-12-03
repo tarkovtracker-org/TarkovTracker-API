@@ -163,7 +163,7 @@ async function main() {
 }
 export function reportFailure(_error) {
   // Third-party exceptions can include IDs, request data or tokens. Do not print them.
-  console.error('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access. Verify the same page before retrying.');
+  console.error('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access. Rerun a bounded dry run from the same input cursor before any apply.');
   process.exitCode = 1;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
