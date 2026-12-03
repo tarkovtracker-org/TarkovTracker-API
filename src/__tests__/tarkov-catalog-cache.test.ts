@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CatalogUnavailableError } from '../services/catalog-error';
 import { getHideoutStations, getTasks } from '../services/tarkov';
-import { deleteMemoryCache } from '../utils/memory-cache';
+import { catalogMemoryCache } from '../utils/memory-cache';
 import { getTaskCatalogInvalidator } from '../utils/task-catalog';
 import { transformProgress } from '../utils/transform';
 import type { GameMode, UserProgressData } from '../types';
@@ -30,8 +30,8 @@ const hideoutPayload = { data: { stash: { id: 'stash', levels: [] } } };
 describe('gateway catalog cache', () => {
   beforeEach(() => {
     for (const mode of ['regular', 'pve', 'pvp-season']) {
-      deleteMemoryCache(`tarkov:tasks:${mode}`);
-      deleteMemoryCache(`tarkov:hideout:${mode}`);
+      catalogMemoryCache.delete(`tarkov:tasks:${mode}`);
+      catalogMemoryCache.delete(`tarkov:hideout:${mode}`);
     }
   });
   afterEach(() => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCatalogSnapshot } from '../services/catalog-cache';
 import { getHideoutStations, getTasks } from '../services/tarkov';
-import { deleteMemoryCache } from '../utils/memory-cache';
+import { catalogMemoryCache } from '../utils/memory-cache';
 import { getTaskCatalogInvalidator } from '../utils/task-catalog';
 const validEntry = (value: Record<string, unknown>) => typeof value.id === 'string';
 describe('public catalog snapshots', () => {
@@ -18,8 +18,8 @@ describe('public catalog snapshots', () => {
     });
     vi.stubGlobal('caches', { default: { match, put } });
     for (const mode of ['regular', 'pve', 'pvp-season']) {
-      deleteMemoryCache(`tarkov:tasks:${mode}`);
-      deleteMemoryCache(`tarkov:hideout:${mode}`);
+      catalogMemoryCache.delete(`tarkov:tasks:${mode}`);
+      catalogMemoryCache.delete(`tarkov:hideout:${mode}`);
     }
   });
   afterEach(() => {
@@ -106,7 +106,7 @@ describe('public catalog snapshots', () => {
     vi.stubGlobal('fetch', upstream);
     const modes = ['pvp', 'pve', 'seasonal'] as const;
     const first = await Promise.all(modes.map(getTasks));
-    for (const mode of ['regular', 'pve', 'pvp-season']) deleteMemoryCache(`tarkov:tasks:${mode}`);
+    for (const mode of ['regular', 'pve', 'pvp-season']) catalogMemoryCache.delete(`tarkov:tasks:${mode}`);
     expect(await Promise.all(modes.map(getTasks))).toEqual(first);
     expect(first.map((tasks) => tasks[0].id)).toEqual(['regular', 'pve', 'pvp-season']);
     expect(entries.size).toBe(3);
@@ -174,7 +174,7 @@ describe('public catalog snapshots', () => {
       );
       vi.stubGlobal('fetch', upstream);
       const first = await getTasks(mode);
-      deleteMemoryCache(`tarkov:tasks:${upstreamMode}`);
+      catalogMemoryCache.delete(`tarkov:tasks:${upstreamMode}`);
       vi.setSystemTime(Date.now() + 3_599_000);
       const restored = await getTasks(mode);
       expect(restored).toEqual(first);
@@ -222,7 +222,7 @@ describe('public catalog snapshots', () => {
         pve: 'pve',
         seasonal: 'pvp-season',
       }[mode];
-      deleteMemoryCache(`tarkov:hideout:${upstreamMode}`);
+      catalogMemoryCache.delete(`tarkov:hideout:${upstreamMode}`);
       expect(await getHideoutStations(mode)).toEqual(first);
       expect(first[0].levels![0].itemRequirements).toEqual([{ id: 'item-template', count: 2 }]);
       expect(upstream).toHaveBeenCalledOnce();
