@@ -51,20 +51,32 @@ mode without weighing its abuse impact.
 
 ## Observability
 
-The Worker logs structured `daily_quota_429` (identifies `user_id`, `token_id`) and
+Persisted Workers Logs is the query destination for `api-gateway`. The Worker logs structured
+`daily_quota_429` (identifies `user_id`, `token_id`) and
 `abuse_gate_429` (identifies `ip_hash`, a truncated HMAC-SHA-256 of the client IP keyed by
 `IP_HASH_SECRET`; never the raw IP). In Workers Logs Query Builder, use **Last 24 hours**,
-**Count**, sorted descending:
+filter to the `api-gateway` service, and use **Count**, sorted descending:
 
 | Purpose                               | Filters                                                                   | Group by              |
 | ------------------------------------- | ------------------------------------------------------------------------- | --------------------- |
 | Daily quota denials by user           | `event` equals `daily_quota_429`                                          | `user_id`             |
 | Daily quota denials by user and token | `event` equals `daily_quota_429`                                          | `user_id`, `token_id` |
 | Abuse-gate denials by hashed IP       | `event` equals `abuse_gate_429`; `ip_hash` matches Regex `^[0-9a-f]{16}$` | `ip_hash`             |
+| Daily quota service failures          | `event` equals `daily_quota_unavailable`                                  | `reason`              |
+| Abuse-gate service failures           | `event` equals `abuse_gate_unavailable`                                   | `reason`              |
 
-Do not generate load by deliberately triggering denials. TarkovTracker's admin
-`GET /api/admin/api-usage` reports top consumers from `api_usage_daily`. Logpush, WAF
-verification and alerting are open work ([#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/17)).
+Use an unfiltered event count for the same Worker and time window to confirm logs are available.
+Record the query window, sampling, and any empty results. TarkovTracker's admin
+`GET /api/admin/api-usage` reports top consumers from `api_usage_daily`.
+
+The zone's shared API and diagnostics rate rule blocks at the edge. Verify its enabled state and
+scope in the `http_ratelimit` ruleset. To verify enforcement, use Cloudflare Security Events and
+filter to the current rule ID and the Block action. Use observed traffic for this check because
+edge blocks can occur before the Worker starts. A matching event provides evidence of enforcement.
+
+Workers Logs covers the 24-hour query workflow. API Logpush export is disabled. Record the gateway
+alert owner, thresholds, delivery channel, and a verified notification, or explicitly record a
+decision to defer alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/17).
 
 ## Retention
 
