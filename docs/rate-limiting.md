@@ -100,6 +100,10 @@ cleanup. Neither is a public HTTP route. Deployment and production cleanup requi
 authorization; adding the tooling does not establish that any production state was reclaimed.
 See [the operator procedure](./operations.md#expired-limiter-state-maintenance-16).
 
+The service processes distinct objects in groups of up to four. Both RPC boundaries check the
+executing Worker version before storage access. If a rollout leaves a partial receipt, the operator
+verifies the replacement version and dry-runs the same page before resuming.
+
 Object IDs are opaque: this process inventories **recognized expired state**, not exact legacy
 burst/IP objects. It can reclaim expired daily or Pages state too, which the normal limiter already
 treats as absent. Active quotas remain intact. Unknown, malformed, mixed-schema, extra KV or

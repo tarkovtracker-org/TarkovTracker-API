@@ -31,7 +31,11 @@ function fixture() {
     ) return bodies.objects;
     throw new Error('Unexpected fixture request');
   });
-  const runBatch = vi.fn(async (): Promise<{ processed: number; counts: Record<string, number> }> => ({ processed: 1, counts: { 'fixed:eligible': 1 } }));
+  const runBatch = vi.fn(async (
+    _ids: string[], options: { expectedVersion: string; apply: boolean }
+  ): Promise<{ version: string; processed: number; counts: Record<string, number> }> => ({
+    version, processed: 1, counts: { [options.apply ? 'fixed:deleted' : 'fixed:eligible']: 1 },
+  }));
   const dispose = vi.fn(async () => {});
   const connect = vi.fn(async () => ({ service: { runBatch }, dispose }));
   return { bodies, request, runBatch, dispose, connect };
@@ -50,7 +54,7 @@ describe('bounded maintenance runner', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toBe('');
     expect(result.stdout.trim().split('\n')).toHaveLength(1);
-    expect(JSON.parse(result.stdout)).toEqual({ mode: 'dry-run', listed: 1, candidates: 1, processed: 1,
+    expect(JSON.parse(result.stdout)).toEqual({ version, mode: 'dry-run', listed: 1, candidates: 1, processed: 1,
       counts: { 'fixed:eligible': 1 }, nextCursor: null });
     expect(result.stdout).not.toContain('Establishing remote connection');
   });
@@ -59,8 +63,8 @@ describe('bounded maintenance runner', () => {
     const options = parseOptions(args);
     expect(options).toMatchObject({ apply: false, limit: 100 });
     const receipt = await runMaintenance(options, f);
-    expect(receipt).toEqual({ mode: 'dry-run', listed: 1, candidates: 1, processed: 1, counts: { 'fixed:eligible': 1 }, nextCursor: 'next-page' });
-    expect(f.runBatch).toHaveBeenCalledWith([id], { apply: false });
+    expect(receipt).toEqual({ version, mode: 'dry-run', listed: 1, candidates: 1, processed: 1, counts: { 'fixed:eligible': 1 }, nextCursor: 'next-page' });
+    expect(f.runBatch).toHaveBeenCalledWith([id], { expectedVersion: version, apply: false });
     expect(f.connect).toHaveBeenCalledWith(proxyConfig(account));
     expect(proxyConfig(account).services).toEqual([{ binding: 'MAINTENANCE', service: 'api-gateway', entrypoint: 'LimiterMaintenance', remote: true }]);
     expect(f.request.mock.calls.filter(([path]) => path.includes('/objects?'))).toHaveLength(1);
@@ -70,7 +74,7 @@ describe('bounded maintenance runner', () => {
   it('applies only explicitly, rechecking identity after the inventory read', async () => {
     const f = fixture();
     await runMaintenance(parseOptions([...args, '--apply', '--limit', '10', '--cursor', 'old']), f);
-    expect(f.runBatch).toHaveBeenCalledWith([id], { apply: true });
+    expect(f.runBatch).toHaveBeenCalledWith([id], { expectedVersion: version, apply: true });
     expect(f.request.mock.calls.filter(([path]) => path.endsWith('/deployments'))).toHaveLength(2);
     expect(f.request.mock.calls.find(([path]) => path.includes('/objects?'))?.[0]).toContain('limit=10&cursor=old');
   });
@@ -130,7 +134,7 @@ describe('bounded maintenance runner', () => {
     f.runBatch.mockRejectedValueOnce(new Error('remote error'));
     await expect(runMaintenance(parseOptions(args), f)).rejects.toThrow('remote error');
     expect(f.dispose).toHaveBeenCalledOnce();
-    f.runBatch.mockResolvedValueOnce({ processed: 1, counts: { 'fixed:deleted': 1 } });
+    f.runBatch.mockResolvedValueOnce({ version, processed: 1, counts: { 'fixed:deleted': 1 } });
     await expect(runMaintenance(parseOptions(args), f)).rejects.toThrow('Invalid maintenance receipt');
     expect(f.dispose).toHaveBeenCalledTimes(2);
   });
@@ -139,9 +143,29 @@ describe('bounded maintenance runner', () => {
     { processed: 1, counts: { 'fixed:eligible': 1, error: 1 } },
   ])('rejects incomplete or contradictory receipts %#', async (summary) => {
     const f = fixture();
-    f.runBatch.mockResolvedValueOnce({ processed: summary.processed, counts: summary.counts as Record<string, number> });
+    f.runBatch.mockResolvedValueOnce({ version, processed: summary.processed, counts: summary.counts as Record<string, number> });
     await expect(runMaintenance(parseOptions(args), f)).rejects.toThrow('Invalid maintenance receipt');
     expect(f.dispose).toHaveBeenCalledOnce();
+  });
+  it('rejects a receipt from a different Worker version', async () => {
+    const f = fixture();
+    f.runBatch.mockResolvedValueOnce({ version: '87654321-1234-1234-1234-123456789abc',
+      processed: 1, counts: { 'fixed:eligible': 1 } });
+    await expect(runMaintenance(parseOptions(args), f)).rejects.toThrow('Invalid maintenance receipt');
+    expect(f.dispose).toHaveBeenCalledOnce();
+  });
+  it('preserves partial receipts with multiple in-flight failures', async () => {
+    const f = fixture();
+    f.bodies.objects.result = Array.from({ length: 5 }, (_, index) => ({
+      id: index.toString(16).padStart(64, '0'), hasStoredData: true,
+    }));
+    const counts = { 'fixed:deleted': 2, error: 2 };
+    f.runBatch.mockResolvedValueOnce({ version, processed: 2, counts });
+    await expect(runMaintenance(parseOptions([...args, '--apply']), f)).resolves.toMatchObject({
+      version, candidates: 5, processed: 2, counts,
+    });
+    f.runBatch.mockResolvedValueOnce({ version, processed: 2, counts: { ...counts, error: 4 } });
+    await expect(runMaintenance(parseOptions([...args, '--apply']), f)).rejects.toThrow('Invalid maintenance receipt');
   });
   it('fails closed on HTTP, malformed JSON and unsuccessful API envelopes', async () => {
     for (const response of [new Response('{}', { status: 403 }), new Response('{'), new Response('null'), new Response('{"success":false}'), new Response('{}')]) {
@@ -159,14 +183,17 @@ describe('bounded maintenance runner', () => {
   });
   it('copies only bounded summary fields from a service receipt', async () => {
     const f = fixture();
-    f.runBatch.mockResolvedValueOnce({ processed: 1, counts: { 'fixed:eligible': 1 }, state: 'private-data' } as { processed: number; counts: Record<string, number> });
+    f.runBatch.mockResolvedValueOnce(
+      { version, processed: 1, counts: { 'fixed:eligible': 1 }, state: 'private-data' } as
+        { version: string; processed: number; counts: Record<string, number> }
+    );
     const receipt = await runMaintenance(parseOptions(args), f);
     expect(receipt).not.toHaveProperty('state');
     expect(JSON.stringify(receipt)).not.toContain('private-data');
   });
   it('preserves a validated deletion receipt when proxy cleanup fails', async () => {
     const f = fixture();
-    f.runBatch.mockResolvedValueOnce({ processed: 1, counts: { 'fixed:deleted': 1 } });
+    f.runBatch.mockResolvedValueOnce({ version, processed: 1, counts: { 'fixed:deleted': 1 } });
     f.dispose.mockRejectedValueOnce(new Error('private transport detail'));
     const receipt = await runMaintenance(parseOptions([...args, '--apply']), f);
     expect(receipt).toMatchObject({ mode: 'apply', processed: 1, counts: { 'fixed:deleted': 1 }, cleanupFailed: true });
@@ -176,7 +203,7 @@ describe('bounded maintenance runner', () => {
     const f = fixture();
     const original = new Error('original RPC failure');
     if (kind === 'RPC error') f.runBatch.mockRejectedValueOnce(original);
-    else f.runBatch.mockResolvedValueOnce({ processed: 0, counts: {} });
+    else f.runBatch.mockResolvedValueOnce({ version, processed: 0, counts: {} });
     f.dispose.mockRejectedValueOnce(new Error('private disposal details'));
     const error = await runMaintenance(parseOptions(args), f).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(AggregateError);
@@ -192,7 +219,7 @@ describe('bounded maintenance runner', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       reportFailure(new AggregateError([new Error('private request data')], 'private aggregate data'));
-      expect(error).toHaveBeenCalledExactlyOnceWith('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access; no further objects were attempted.');
+      expect(error).toHaveBeenCalledExactlyOnceWith('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access. Verify the same page before retrying.');
       expect(process.exitCode).toBe(1);
     } finally {
       process.exitCode = previousExitCode;

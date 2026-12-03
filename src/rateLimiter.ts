@@ -1,7 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './types';
 import { logger } from './utils/logger';
-import { inspectLimiterState, type LimiterStateCategory } from './limiterMaintenance';
+import {
+  assertMaintenanceVersion, inspectLimiterState, type LimiterMaintenanceOptions, type LimiterStateCategory,
+} from './limiterMaintenance';
 type RateLimitAnchor = 'utc-day';
 type RateLimitOptions = {
   anchor?: RateLimitAnchor;
@@ -111,15 +113,12 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
     this.pending = result.catch(() => {});
     return result;
   }
-  async maintainExpiredState(options: { apply?: boolean } = {}): Promise<{
+  async maintainExpiredState(options: LimiterMaintenanceOptions): Promise<{
     category: LimiterStateCategory;
     status: 'empty' | 'unknown' | 'extra-storage' | 'active' | 'eligible' | 'deleted';
   }> {
-    if (
-      !options || typeof options !== 'object' || Array.isArray(options) ||
-      Object.keys(options).some((key) => key !== 'apply') ||
-      (options.apply !== undefined && typeof options.apply !== 'boolean')
-    ) throw new TypeError('Invalid maintenance options');
+    // A service binding and this object may run different builds during deployment.
+    assertMaintenanceVersion(options, this.env.CF_VERSION_METADATA?.id);
     return this.exclusive(async () => {
       // Read storage directly, never load()/fetch(): dry-run cannot consume quota,
       // change the cache, write state, or schedule/cancel an alarm.

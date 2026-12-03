@@ -81,21 +81,22 @@ export async function runMaintenance(options, { request, connect }) {
   // Inventory is only a candidate list. Every object rechecks its live state in RPC.
   // Re-read deployment/binding identity immediately before an applying batch too.
   if (options.apply) await verifyIdentity(options, request);
-  const receipt = { mode: options.apply ? 'apply' : 'dry-run', listed: page.result.length, candidates: ids.length, processed: 0, counts: {}, nextCursor: cursor };
+  const receipt = { version: options.version, mode: options.apply ? 'apply' : 'dry-run', listed: page.result.length, candidates: ids.length, processed: 0, counts: {}, nextCursor: cursor };
   if (!ids.length) return receipt;
   const connection = await connect(proxyConfig(options.account));
   let validatedReceipt;
   let batchError;
   try {
-    const summary = await connection.service.runBatch(ids, { apply: options.apply });
-    const allowed = /^(?:(?:fixed|sliding|unknown):(?:empty|unknown|extra-storage|active|eligible|deleted)|error)$/;
-    if (!summary || !Number.isSafeInteger(summary.processed) || summary.processed < 0 || summary.processed > ids.length ||
+    const summary = await connection.service.runBatch(ids, { expectedVersion: options.version, apply: options.apply });
+    const allowed = /^(?:(?:fixed|sliding|unknown):(?:empty|unknown|extra-storage|active)|(?:fixed|sliding):(?:eligible|deleted)|error)$/;
+    const errors = summary?.counts?.error ?? 0;
+    if (!summary || summary.version !== options.version ||
+      !Number.isSafeInteger(summary.processed) || summary.processed < 0 || summary.processed > ids.length ||
       !summary.counts || typeof summary.counts !== 'object' || Array.isArray(summary.counts) ||
       Object.entries(summary.counts).some(([key, count]) => !allowed.test(key) || !Number.isSafeInteger(count) || count < 0) ||
-      Object.values(summary.counts).reduce((sum, count) => sum + count, 0) !== summary.processed + (summary.counts.error ?? 0) ||
-      (summary.counts.error ?? 0) > 1 ||
-      (summary.counts.error ? summary.processed >= ids.length : summary.processed !== ids.length) ||
-      (!options.apply && Object.keys(summary.counts).some((key) => key.endsWith(':deleted')))
+      Object.values(summary.counts).reduce((sum, count) => sum + count, 0) !== summary.processed + errors ||
+      (errors ? summary.processed + errors > ids.length : summary.processed !== ids.length) ||
+      Object.keys(summary.counts).some((key) => key.endsWith(options.apply ? ':eligible' : ':deleted'))
     ) throw new Error('Invalid maintenance receipt');
     validatedReceipt = { ...receipt, processed: summary.processed, counts: summary.counts };
   } catch (error) {
@@ -162,7 +163,7 @@ async function main() {
 }
 export function reportFailure(_error) {
   // Third-party exceptions can include IDs, request data or tokens. Do not print them.
-  console.error('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access; no further objects were attempted.');
+  console.error('Maintenance stopped. Check arguments, account/binding/version readbacks and authorized service-binding access. Verify the same page before retrying.');
   process.exitCode = 1;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
