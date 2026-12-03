@@ -45,6 +45,6 @@ ALLOWED_ORIGIN = "https://tarkovtracker.org,https://www.tarkovtracker.org,https:
 API_HOST = "api.tarkovtracker.org"
 
 # Enable only after the identity RPC and all consumers have shipped.
-TASK_ID_ALIASES_ENABLED = "false"
+TASK_ID_ALIASES_ENABLED = "true"
 
 PROGRESS_READ_REVISION_ENABLED = "true"

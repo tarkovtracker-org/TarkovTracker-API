@@ -1,4 +1,5 @@
 import aliasFixture from '@tarkovtracker/progress-contracts/fixtures/task-id-aliases.json';
+import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAliases';
 import { fileURLToPath, URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHarness, type TestHarness } from 'wrangler';
@@ -45,7 +46,11 @@ const latchBeforeSettlement = (latch: Promise<void>, pending: Promise<unknown>[]
       );
     }
   });
-const createOutboundFetchMock = (requests: OutboundRequest[], unhandledUrls: string[]) =>
+const createOutboundFetchMock = (
+  requests: OutboundRequest[],
+  unhandledUrls: string[],
+  manifest: unknown = aliasFixture
+) =>
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(requestUrl(input));
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
@@ -77,7 +82,7 @@ const createOutboundFetchMock = (requests: OutboundRequest[], unhandledUrls: str
       return new Response(null, { status: 204 });
     }
     if (url.pathname === '/project/rest/v1/rpc/get_progress_task_id_aliases')
-      return jsonResponse(aliasFixture);
+      return jsonResponse(manifest);
     if (url.pathname === '/project/rest/v1/rpc/get_active_season_number') {
       return jsonResponse(1);
     }
@@ -128,7 +133,7 @@ describe('api-gateway workerd smoke', () => {
         {
           configPath: './wrangler.toml',
           vars: {
-            ...(enableAliases ? { TASK_ID_ALIASES_ENABLED: 'true' } : {}),
+            TASK_ID_ALIASES_ENABLED: String(enableAliases),
             PROGRESS_READ_REVISION_ENABLED: String(enableProgressRevision),
           },
           secrets: {
@@ -512,6 +517,29 @@ describe('api-gateway workerd smoke', () => {
     expect(requests.some(({ url }) => url.includes('/rpc/get_progress_task_id_aliases'))).toBe(
       false
     );
+  }, 30_000);
+  it('reads Seasonal progress with task aliases enabled and an empty ledger', async () => {
+    if (!harness) throw new Error('Test harness did not start');
+    await harness.close();
+    harness = makeHarness(true);
+    await harness.listen();
+    const requests: OutboundRequest[] = [];
+    const unhandledUrls: string[] = [];
+    vi.stubGlobal('fetch', createOutboundFetchMock(requests, unhandledUrls, emptyTaskIdAliases()));
+    const response = await harness.getWorker().fetch('https://api.tarkovtracker.org/progress', {
+      headers: { Authorization: 'Bearer SZN_workerd_test', 'User-Agent': 'RuntimeSmoke/1.0' },
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: { tasksProgress: [], taskObjectivesProgress: [], playerLevel: 7 },
+      meta: { self: 'runtime-user', gameMode: 'seasonal' },
+    });
+    expect(requests).toContainEqual({
+      method: 'POST',
+      url: `${SUPABASE_URL}/rest/v1/rpc/get_progress_task_id_aliases`,
+    });
+    expect(unhandledUrls).toEqual([]);
   }, 30_000);
   it.each([
     { resource: 'catalog', enableAliases: false, expectedLoads: 2 },
