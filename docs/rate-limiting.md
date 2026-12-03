@@ -30,6 +30,8 @@ flowchart LR
   `TIER_LIMITS` in `src/limits.ts`. A unit is consumed when an authenticated request is admitted;
   downstream failures are not refunded. There is no burst bucket, IP backstop or refund
   reconciliation; reintroducing any of them is a regression.
+  The gateway accepts UTC-midnight reset timestamps up to five seconds outside its local window
+  to allow for transit time and clock differences.
 - **Usage accounting.** `record_api_usage` writes `public.api_usage_daily` off the response path.
   It is observability, not a limiter.
 - **Account history.** `record_api_request_activity` writes the final HTTP status and quota
