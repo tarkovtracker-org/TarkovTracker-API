@@ -231,8 +231,8 @@ Objective patches preserve omitted fields. Reconciliation retains unknown record
 timestamps or carries progress across reset epochs. Histories retain their original event IDs.
 Database reconciliation under the progress-row lock also protects against older browser clients.
 
-The production Worker configuration enables this flag. Any environment that enables it needs
-the matching Tracker schema and consumers. Verify authenticated reads with the ledger empty before
+The production Worker configuration enables this flag. The Worker leaves aliases disabled when
+the flag is unset. Any environment that enables it needs the matching Tracker schema and consumers. Verify authenticated reads with the ledger empty before
 publishing its first mappings and corresponding catalog definitions. Manifest reads are bounded
 to 256 KiB, cached for one minute per database origin, and fail closed after expiry if unavailable
 or invalid. Publishing mappings does not require a bulk backfill.
