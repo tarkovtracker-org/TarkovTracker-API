@@ -90,8 +90,9 @@ const buildProgressData = async (
 ): Promise<ProgressResponseData> => {
   const rawProgress = extractGameModeData(row);
   const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
-  const fallbackDisplayName =
-    progressData?.displayName?.trim() || (await getUserDisplayName(env, userId));
+  const storedDisplayName =
+    typeof progressData?.displayName === 'string' ? progressData.displayName.trim() : '';
+  const fallbackDisplayName = storedDisplayName || (await getUserDisplayName(env, userId));
   return transformProgress(
     progressData,
     userId,
@@ -126,7 +127,7 @@ export async function handleGetTeamProgress(
     return await getSoloProgress(env, token, gameMode);
   }
   // Step 2: Get all team members from team_memberships
-  const membersUrl = `${env.SUPABASE_URL}/rest/v1/team_memberships?team_id=eq.${teamId}&game_mode=eq.${gameMode}&select=user_id`;
+  const membersUrl = `${env.SUPABASE_URL}/rest/v1/team_memberships?team_id=eq.${teamId}&game_mode=eq.${gameMode}&select=user_id&order=user_id.asc`;
   const membersRes = await fetch(membersUrl, {
     headers: {
       Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
@@ -137,7 +138,7 @@ export async function handleGetTeamProgress(
     throw new Error('Failed to fetch team members');
   }
   const members = (await membersRes.json()) as TeamMember[];
-  const memberIds = members.map((m) => m.user_id);
+  const memberIds = members.map((member) => member.user_id).sort();
   // If no members found, return solo progress
   if (memberIds.length === 0) {
     return await getSoloProgress(env, token, gameMode);

@@ -30,13 +30,19 @@ export async function readApiProgress(
     }),
   });
   if (!response.ok) throw new Error('Failed to fetch user progress');
-  const snapshot = await response.json<ProgressSnapshot>();
+  const snapshot = await response.json<Omit<ProgressSnapshot, 'game_edition'> & {
+    game_edition: unknown;
+  }>();
   if (typeof snapshot.unchanged !== 'boolean') throw new Error('Invalid progress snapshot');
+  const gameEdition = snapshot.game_edition === null ? 1 : snapshot.game_edition;
+  if (typeof gameEdition !== 'number' || !Number.isInteger(gameEdition) || gameEdition < 1) {
+    throw new Error('Invalid game edition in progress snapshot');
+  }
   if (
     snapshot.unchanged &&
     (!known || snapshot.revision !== known.revision || snapshot.game_edition !== known.gameEdition)
   ) {
     throw new Error('Unexpected unchanged progress snapshot');
   }
-  return snapshot;
+  return { ...snapshot, game_edition: gameEdition };
 }
