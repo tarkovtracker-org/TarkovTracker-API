@@ -195,12 +195,15 @@ the previous read path.
 
 ## Task identity rollout (#1302)
 
-`TASK_ID_ALIASES_ENABLED` defaults to `false` so this Worker can deploy before the new RPC.
-Ship Tracker's `get_progress_task_id_aliases()` service-role-only RPC and progress-table triggers,
-then the reviewed `0.1.4` contracts release and Tracker consumers, before enabling this flag.
-Keep aliases empty until all deployed consumers handle canonical IDs. Publish an activated overlay
-manifest and matching catalog definitions with a matching forward SQL manifest migration; wait out
-metadata caches and verify all three modes before retiring placeholder definitions. Keep every
-activated alias permanently. Do not roll back to a consumer that cannot read canonical IDs after
-cutover; disable new writes and restore a compatible consumer instead. No bulk rewrite is part of
-this rollout. See TarkovTracker #1302 and overlay #530 for the coordinated release checklist.
+The production Worker configuration sets `TASK_ID_ALIASES_ENABLED` to `true`. A deployment
+with this flag enabled requires Tracker's service-role-only `get_progress_task_id_aliases()` RPC,
+its progress-table triggers, the immutable `v0.2.0` progress contracts, and the compatible Tracker
+consumers. Check the live RPC and its permissions before enabling the flag in another environment.
+
+Start with an empty ledger and smoke-test authenticated progress reads on the active Worker. In a
+coordinated cutover, deploy the forward SQL manifest migration, publish the matching overlay and
+catalog definitions, and refresh metadata caches. Verify the exact ledger in all three modes,
+then check a retired-ID write and a fresh canonical read. Keep every activated alias permanently.
+If recovery is needed, disable new writes and restore a compatible consumer. The rollout requires
+no bulk rewrite. See [Tracker #1302](https://github.com/tarkovtracker-org/TarkovTracker/issues/1302)
+for the coordinated release checklist.
