@@ -1,4 +1,5 @@
 import type { Env, GameMode, UserProgressData } from '../types';
+import { fetchSupabaseJson } from './supabase';
 type KnownProgress = { revision: string; gameEdition: number };
 type ProgressSnapshot = {
   revision: string | null;
@@ -13,24 +14,22 @@ export async function readApiProgress(
   seasonNumber: number,
   known?: KnownProgress
 ): Promise<ProgressSnapshot> {
-  const response = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/read_api_progress`, {
-    method: 'POST',
-    redirect: 'manual',
-    headers: {
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      p_user_id: userId,
-      p_game_mode: gameMode,
-      p_season_number: seasonNumber,
-      p_known_revision: known?.revision ?? null,
-      p_known_game_edition: known?.gameEdition ?? null,
-    }),
-  });
-  if (!response.ok) throw new Error('Failed to fetch user progress');
-  const snapshot = await response.json<ProgressSnapshot>();
+  const snapshot = await fetchSupabaseJson<ProgressSnapshot>(
+    env,
+    `/rest/v1/rpc/read_api_progress`,
+    'Failed to fetch user progress',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        p_user_id: userId,
+        p_game_mode: gameMode,
+        p_season_number: seasonNumber,
+        p_known_revision: known?.revision ?? null,
+        p_known_game_edition: known?.gameEdition ?? null,
+      }),
+    }
+  );
   if (typeof snapshot.unchanged !== 'boolean') throw new Error('Invalid progress snapshot');
   if (
     snapshot.unchanged &&
