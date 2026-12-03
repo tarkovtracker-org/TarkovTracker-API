@@ -33,6 +33,15 @@ describe('revisioned progress validation', () => {
       game_edition: 1,
     });
   });
+  it('validates an unchanged null edition against the normalized known edition', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ game_edition: null, revision: 'current', unchanged: true })
+    );
+    const read = (gameEdition: number) =>
+      readApiProgress(env, token.user_id, 'pvp', 0, { revision: 'current', gameEdition });
+    await expect(read(1)).resolves.toMatchObject({ game_edition: 1, unchanged: true });
+    await expect(read(2)).rejects.toThrow('Unexpected unchanged progress snapshot');
+  });
   it.each([0, -1, 1.5, '2', undefined])('rejects a malformed game edition %j', async (edition) => {
     vi.stubGlobal('fetch', async () => Response.json({ game_edition: edition, unchanged: false }));
     await expect(readApiProgress(env, token.user_id, 'pvp', 0)).rejects.toThrow('Invalid game edition');

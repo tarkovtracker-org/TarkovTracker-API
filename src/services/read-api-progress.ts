@@ -40,7 +40,7 @@ export async function readApiProgress(
   }
   if (
     snapshot.unchanged &&
-    (!known || snapshot.revision !== known.revision || snapshot.game_edition !== known.gameEdition)
+    (!known || snapshot.revision !== known.revision || gameEdition !== known.gameEdition)
   ) {
     throw new Error('Unexpected unchanged progress snapshot');
   }
