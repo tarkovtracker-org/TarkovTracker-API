@@ -68,15 +68,17 @@ filter to the `api-gateway` service, and use **Count**, sorted descending:
 Use an unfiltered event count for the same Worker and time window to confirm logs are available.
 Record the query window, sampling, and any empty results. TarkovTracker's admin
 `GET /api/admin/api-usage` reports top consumers from `api_usage_daily`.
+Do not generate load by deliberately triggering denials.
 
 The zone's shared API and diagnostics rate rule blocks at the edge. Verify its enabled state and
 scope in the `http_ratelimit` ruleset. To verify enforcement, use Cloudflare Security Events and
 filter to the current rule ID and the Block action. Use observed traffic for this check because
 edge blocks can occur before the Worker starts. A matching event provides evidence of enforcement.
 
-Workers Logs covers the 24-hour query workflow. API Logpush export is disabled. Record the gateway
-alert owner, thresholds, delivery channel, and a verified notification, or explicitly record a
-decision to defer alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/17).
+Check the [Workers Logs limits](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits)
+and the account's retention before relying on longer query windows. Record the gateway alert owner,
+thresholds, delivery channel, and a verified notification, or explicitly record a decision to defer
+alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/17).
 
 ## Retention
 
