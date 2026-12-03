@@ -6,63 +6,52 @@ type CacheEntry = {
   value: unknown;
   expiresAt: number;
 };
-const memoryCache = new Map<string, CacheEntry>();
-const MAX_CACHE_SIZE = 1000;
-let lastCleanup = 0;
-const CLEANUP_INTERVAL_MS = 60000; // Cleanup at most once per minute
-/**
- * Removes all expired entries from the cache.
- * Called periodically to prevent memory leaks from entries that are never accessed.
- */
-function cleanupExpiredEntries(now: number): void {
-  for (const [key, entry] of memoryCache.entries()) {
-    if (now >= entry.expiresAt) {
-      memoryCache.delete(key);
+const CLEANUP_INTERVAL_MS = 60_000;
+function createMemoryCache(capacity: number) {
+  const entries = new Map<string, CacheEntry>();
+  let lastCleanup = 0;
+  function maybeCleanup(now: number): void {
+    if (now - lastCleanup <= CLEANUP_INTERVAL_MS) return;
+    lastCleanup = now;
+    for (const [key, entry] of entries) {
+      if (now >= entry.expiresAt) entries.delete(key);
     }
   }
+  return {
+    // Callers must use a consistent value type per key.
+    get<T>(key: string): T | null {
+      const now = Date.now();
+      maybeCleanup(now);
+      const entry = entries.get(key);
+      if (!entry) return null;
+      if (now >= entry.expiresAt) {
+        entries.delete(key);
+        return null;
+      }
+      return entry.value as T;
+    },
+    set<T>(key: string, value: T, ttlSeconds: number): void {
+      if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
+        entries.delete(key);
+        return;
+      }
+      const now = Date.now();
+      maybeCleanup(now);
+      if (entries.size >= capacity && !entries.has(key)) {
+        const firstKey = entries.keys().next().value;
+        if (firstKey !== undefined) entries.delete(firstKey);
+      }
+      entries.set(key, { value, expiresAt: now + ttlSeconds * 1000 });
+    },
+    delete(key: string): void {
+      entries.delete(key);
+    },
+  };
 }
-function maybeCleanup(now: number): void {
-  if (now - lastCleanup > CLEANUP_INTERVAL_MS) {
-    lastCleanup = now;
-    cleanupExpiredEntries(now);
-  }
-}
-function getFromMemory<T>(key: string, now: number): T | null {
-  const entry = memoryCache.get(key);
-  if (!entry) return null;
-  if (now >= entry.expiresAt) {
-    memoryCache.delete(key);
-    return null;
-  }
-  return entry.value as T;
-}
-function setMemoryEntry(key: string, entry: CacheEntry): void {
-  if (memoryCache.size >= MAX_CACHE_SIZE && !memoryCache.has(key)) {
-    const firstKey = memoryCache.keys().next().value;
-    if (firstKey) memoryCache.delete(firstKey);
-  }
-  memoryCache.set(key, entry);
-}
-/**
- * Get a cached value by key.
- * Note: Type safety relies on caller using consistent types per key.
- * The generic T is not validated at runtime.
- */
-export function getMemoryCache<T>(key: string): T | null {
-  const now = Date.now();
-  maybeCleanup(now);
-  return getFromMemory<T>(key, now);
-}
-export function setMemoryCache<T>(key: string, value: T, ttlSeconds: number): void {
-  if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
-    deleteMemoryCache(key);
-    return;
-  }
-  const now = Date.now();
-  const entry: CacheEntry = { value, expiresAt: now + ttlSeconds * 1000 };
-  maybeCleanup(now);
-  setMemoryEntry(key, entry);
-}
-export function deleteMemoryCache(key: string): void {
-  memoryCache.delete(key);
-}
+export const {
+  get: getMemoryCache,
+  set: setMemoryCache,
+  delete: deleteMemoryCache,
+} = createMemoryCache(1000);
+// A task and hideout snapshot for each of the three modes, isolated from per-user entries.
+export const catalogMemoryCache = createMemoryCache(6);
