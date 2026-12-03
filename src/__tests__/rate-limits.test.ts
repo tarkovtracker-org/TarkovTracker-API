@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker, { ApiGatewayRateLimiter, type RateLimitState } from '../index';
+import { rateLimit } from '../rateLimiter';
 import { isKnownTier, TIER_LIMITS, UPGRADE_URL } from '../limits';
 import { deleteMemoryCache } from '../utils/memory-cache';
 import type { Env } from '../types';
@@ -428,6 +429,46 @@ describe('daily quota and abuse gate', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+  const midnight = Date.parse('2026-07-06T00:00:00Z');
+  const quotaEnvironment = (allowed: boolean, resetAt: number): Env => ({
+    API_GATEWAY_LIMITER: makeCapturingLimiter([], () => ({
+      allowed,
+      remaining: allowed ? 5 : 0,
+      resetAt,
+    })),
+    SUPABASE_URL: 'https://supabase.example',
+    SUPABASE_ANON_KEY: 'anon',
+    SUPABASE_SERVICE_ROLE_KEY: 'service',
+  });
+  it.each([
+    { allowed: false, now: midnight + 1, resetAt: midnight, status: 429 },
+    { allowed: true, now: midnight - 3, resetAt: midnight + DAY_MS, status: 200 },
+  ])('preserves a valid $status quota decision across UTC midnight', async (testCase) => {
+    const { allowed, now, resetAt, status } = testCase;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.stubGlobal('fetch', makeFetchMock({ userId: 'user-free' }));
+    const response = await worker.fetch(
+      buildRequest('/token', { headers: { Authorization: 'Bearer PVP_abc123' } }),
+      quotaEnvironment(allowed, resetAt)
+    );
+    expect(response.status).toBe(status);
+    expect(response.headers.get('X-RateLimit-Reset')).toBe(String(resetAt / 1000));
+    expect(response.headers.get('X-RateLimit-Remaining')).toBe(allowed ? '5' : '0');
+    expect(response.headers.get('Retry-After')).toBe(allowed ? null : '1');
+  });
+  it.each([
+    { now: midnight, resetAt: -1 },
+    { now: midnight, resetAt: Number.POSITIVE_INFINITY },
+    { now: midnight, resetAt: midnight - 1 },
+    { now: midnight + 5001, resetAt: midnight },
+    { now: midnight - 5001, resetAt: midnight + DAY_MS },
+  ])('rejects an invalid UTC reset $resetAt with clock at $now', async ({ now, resetAt }) => {
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const result = await rateLimit(quotaEnvironment(true, resetAt), 'daily-read:test', 100, DAY_MS / 1000, {
+      anchor: 'utc-day',
+    });
+    expect(result).toMatchObject({ unavailable: true, reason: 'bad_json' });
   });
   it('applies free-tier daily limit keyed by user id (single DO call)', async () => {
     const calls: LimiterCall[] = [];
