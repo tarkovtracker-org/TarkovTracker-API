@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getHideoutStations, getTasks } from '../services/tarkov';
-import { deleteMemoryCache } from '../utils/memory-cache';
+import { catalogMemoryCache } from '../utils/memory-cache';
 const jsonResponse = (payload: unknown) =>
   new Response(JSON.stringify(payload), { headers: { 'content-type': 'application/json' } });
 describe('Tarkov data modes', () => {
   beforeEach(() => {
-    deleteMemoryCache('tarkov:tasks:regular');
-    deleteMemoryCache('tarkov:tasks:pve');
-    deleteMemoryCache('tarkov:hideout:regular');
-    deleteMemoryCache('tarkov:hideout:pve');
+    catalogMemoryCache.delete('tarkov:tasks:regular');
+    catalogMemoryCache.delete('tarkov:tasks:pve');
+    catalogMemoryCache.delete('tarkov:hideout:regular');
+    catalogMemoryCache.delete('tarkov:hideout:pve');
   });
   afterEach(() => {
     vi.unstubAllGlobals();

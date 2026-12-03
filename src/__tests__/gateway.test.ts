@@ -2,7 +2,8 @@ import aliasFixture from '@tarkovtracker/progress-contracts/fixtures/task-id-ali
 import branchFixture from '@tarkovtracker/progress-contracts/fixtures/task-failure-branches.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker, { ApiGatewayRateLimiter } from '../index';
-import { deleteMemoryCache } from '../utils/memory-cache';
+import { getHideoutStations, getTasks } from '../services/tarkov';
+import { catalogMemoryCache, deleteMemoryCache, setMemoryCache } from '../utils/memory-cache';
 import type { Env, GameMode } from '../types';
 const makeLimiter = (
   payload: { allowed: boolean; remaining: number; resetAt?: number } = {
@@ -248,12 +249,12 @@ const createBaseFetchMock = ({
 beforeEach(() => {
   deleteMemoryCache('user-display:user-1');
   deleteMemoryCache('user-display:user-2');
-  deleteMemoryCache('tarkov:tasks:regular');
-  deleteMemoryCache('tarkov:tasks:pve');
-  deleteMemoryCache('tarkov:tasks:pvp-season');
-  deleteMemoryCache('tarkov:hideout:regular');
-  deleteMemoryCache('tarkov:hideout:pve');
-  deleteMemoryCache('tarkov:hideout:pvp-season');
+  catalogMemoryCache.delete('tarkov:tasks:regular');
+  catalogMemoryCache.delete('tarkov:tasks:pve');
+  catalogMemoryCache.delete('tarkov:tasks:pvp-season');
+  catalogMemoryCache.delete('tarkov:hideout:regular');
+  catalogMemoryCache.delete('tarkov:hideout:pve');
+  catalogMemoryCache.delete('tarkov:hideout:pvp-season');
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => new Response('Unmocked fetch: missing test handler', { status: 500 }))
@@ -2075,7 +2076,7 @@ describe('api-gateway', () => {
       expect(changed.status).toBe(200);
       expect(changed.headers.get('ETag')).not.toBe(etag);
       expect(await changed.json()).toMatchObject({ data: { gameEdition: 2 } });
-      deleteMemoryCache('tarkov:tasks:regular');
+      catalogMemoryCache.delete('tarkov:tasks:regular');
       digest.mockClear();
       const refreshed = await worker.fetch(
         progressRequest('pvp', { 'If-None-Match': changed.headers.get('ETag')! }),
@@ -2085,6 +2086,44 @@ describe('api-gateway', () => {
       expect(digest).toHaveBeenCalledTimes(2); // A refreshed catalog requires a fresh payload.
     } finally {
       digest.mockRestore();
+    }
+  });
+  it('preserves the catalog references and metadata-only 304 during user cache churn', async () => {
+    const baseFetch = createBaseFetchMock({ permissions: ['GP'] });
+    const knownRevisions: Array<string | null> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/rest/v1/rpc/read_api_progress')) {
+        const { p_known_revision } = JSON.parse(String(init?.body));
+        knownRevisions.push(p_known_revision);
+        const unchanged = p_known_revision === 'catalog-cache-test';
+        return jsonResponse({
+          revision: 'catalog-cache-test',
+          game_edition: 1,
+          unchanged,
+          progress_data: unchanged ? null : { level: 5, displayName: 'Test player' },
+        });
+      }
+      return baseFetch(url, init);
+    });
+    const env: Env = { ...BASE_ENV, PROGRESS_READ_REVISION_ENABLED: 'true' };
+    const first = await worker.fetch(progressRequest(), env);
+    expect(first.status).toBe(200);
+    const etag = first.headers.get('ETag');
+    expect(etag).toBeTruthy();
+    const [tasks, hideout] = await Promise.all([getTasks('pvp'), getHideoutStations('pvp')]);
+    const userKeys = Array.from({ length: 600 }, (_, i) => [
+      `tier:cache-test-${i}`,
+      `user-display:cache-test-${i}`,
+    ]).flat();
+    try {
+      for (const key of userKeys) setMemoryCache(key, 'test', 60);
+      const response = await worker.fetch(progressRequest('pvp', { 'If-None-Match': etag! }), env);
+      expect(response.status).toBe(304);
+      expect(knownRevisions).toEqual([null, 'catalog-cache-test']);
+      expect(await getTasks('pvp')).toBe(tasks);
+      expect(await getHideoutStations('pvp')).toBe(hideout);
+    } finally {
+      for (const key of userKeys) deleteMemoryCache(key);
     }
   });
   it('returns the full body when If-None-Match does not match', async () => {
