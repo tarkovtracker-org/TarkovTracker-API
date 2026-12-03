@@ -1,5 +1,6 @@
 import { logger } from './utils/logger';
 import { updateTokenUsage } from './services/token-usage';
+import { fetchSupabaseJson } from './services/supabase';
 import type { Env, ApiToken, Permission } from './types';
 const TOKEN_PREFIX_GAME_MODES: ReadonlyArray<readonly [string, ApiToken['game_mode']]> = [
   ['PVP_', 'pvp'],
@@ -50,17 +51,11 @@ export async function validateToken(
     const tokenHash = await sha256(token);
     const select =
       'token_id,user_id,permissions,game_mode,is_active,usage_count,last_used_at,created_at,expires_at,note';
-    const url = `${env.SUPABASE_URL}/rest/v1/api_tokens?token_hash=eq.${tokenHash}&select=${select}&limit=1`;
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-      },
-    });
-    if (!response.ok) {
-      return { valid: false, error: 'Token validation failed', status: 500 };
-    }
-    const tokens = (await response.json()) as ApiToken[];
+    const tokens = await fetchSupabaseJson<ApiToken[]>(
+      env,
+      `/rest/v1/api_tokens?token_hash=eq.${tokenHash}&select=${select}&limit=1`,
+      'Token validation failed'
+    );
     if (!tokens.length) {
       return { valid: false, error: 'Invalid token', status: 401 };
     }

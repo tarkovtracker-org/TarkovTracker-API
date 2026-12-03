@@ -10,6 +10,7 @@ import type {
 } from '@tarkovtracker/progress-contracts/taskIdAliases';
 import { waitUntil } from 'cloudflare:workers';
 import type { Env, GameMode } from '../types';
+import { fetchSupabase, requireSupabaseOk } from './supabase';
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const CACHE_MS = 60_000;
 const MAX_CACHED_SOURCES = 4;
@@ -50,10 +51,7 @@ function freezeManifest(value: TaskIdAliases, previous?: TaskIdAliases): TaskIdA
   return Object.freeze(value);
 }
 async function readManifest(response: Response): Promise<TaskIdAliases> {
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error('Task identity manifest unavailable');
-  }
+  await requireSupabaseOk(response, 'Task identity manifest unavailable');
   if (!response.body) throw new Error('Task identity manifest unavailable');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -78,23 +76,10 @@ async function readManifest(response: Response): Promise<TaskIdAliases> {
   }
   return parseTaskIdAliases(JSON.parse(new TextDecoder().decode(bytes)));
 }
-const manifestUrl = (base: string): URL => {
-  const url = new URL(base);
-  if (url.protocol !== 'https:') throw new Error('Task identity RPC requires HTTPS');
-  url.pathname = `${url.pathname.replace(/\/+$/, '')}/rest/v1/rpc/get_progress_task_id_aliases`;
-  url.search = '';
-  url.hash = '';
-  return url;
-};
 async function fetchManifest(env: Env): Promise<TaskIdAliases> {
-  const response = await fetch(manifestUrl(env.SUPABASE_URL), {
+  const response = await fetchSupabase(env, `/rest/v1/rpc/get_progress_task_id_aliases`, {
     method: 'POST',
-    redirect: 'manual',
-    headers: {
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-      'Content-Type': 'application/json',
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: '{}',
     signal: AbortSignal.timeout(5_000),
   });

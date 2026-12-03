@@ -4,6 +4,7 @@ import { getTaskIdAliases } from '../services/task-id-aliases';
 import { getUserDisplayName } from '@/utils/user-display-name';
 import { hasMaterializedProgress } from '@tarkovtracker/progress-contracts/modeProgress';
 import { getTasks, getHideoutStations } from '../services/tarkov';
+import { fetchSupabaseJson } from '../services/supabase';
 import { getGameModeSeasonNumber } from '../utils/gameMode';
 import { extractGameModeData, transformProgress } from '../utils/transform';
 import type { Env, ApiToken, GameMode, UserProgressModeRow, ProgressResponseData } from '../types';
@@ -31,10 +32,6 @@ export interface TeamProgressResponse {
     hiddenTeammates: string[];
   };
 }
-const getServiceHeaders = (env: Env) => ({
-  Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-  apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-});
 const buildProgressResponse = (
   self: string,
   data: ProgressResponseData[]
@@ -49,15 +46,13 @@ const fetchUserModeRow = async (
 ): Promise<UserProgressModeRow> => {
   const seasonNumber = await getGameModeSeasonNumber(env, gameMode);
   const editionSelect = 'user_id,game_edition';
-  const progressUrl = `${env.SUPABASE_URL}/rest/v1/user_game_mode_progress?user_id=eq.${userId}&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=user_id,progress_data&limit=1`;
-  const editionUrl = `${env.SUPABASE_URL}/rest/v1/user_progress?user_id=eq.${userId}&select=${editionSelect}&limit=1`;
-  const [progressResponse, editionResponse] = await Promise.all([
-    fetch(progressUrl, { headers: getServiceHeaders(env) }),
-    fetch(editionUrl, { headers: getServiceHeaders(env) }),
+  const progressPath = `/rest/v1/user_game_mode_progress?user_id=eq.${userId}&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=user_id,progress_data&limit=1` as const;
+  const editionPath = `/rest/v1/user_progress?user_id=eq.${userId}&select=${editionSelect}&limit=1` as const;
+  const message = 'Failed to fetch user progress';
+  const [progressRows, editionRows] = await Promise.all([
+    fetchSupabaseJson<ProgressRow[]>(env, progressPath, message),
+    fetchSupabaseJson<EditionRow[]>(env, editionPath, message),
   ]);
-  if (!progressResponse.ok || !editionResponse.ok) throw new Error('Failed to fetch user progress');
-  const progressRows = (await progressResponse.json()) as ProgressRow[];
-  const editionRows = (await editionResponse.json()) as EditionRow[];
   const editionRow = editionRows[0];
   return {
     user_id: progressRows[0]?.user_id ?? userId,
@@ -90,8 +85,9 @@ const buildProgressData = async (
 ): Promise<ProgressResponseData> => {
   const rawProgress = extractGameModeData(row);
   const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
-  const fallbackDisplayName =
-    progressData?.displayName?.trim() || (await getUserDisplayName(env, userId));
+  const storedDisplayName =
+    typeof progressData?.displayName === 'string' ? progressData.displayName.trim() : '';
+  const fallbackDisplayName = storedDisplayName || (await getUserDisplayName(env, userId));
   return transformProgress(
     progressData,
     userId,
@@ -109,35 +105,23 @@ export async function handleGetTeamProgress(
   token: ApiToken,
   gameMode: GameMode
 ): Promise<TeamProgressResponse> {
-  const membershipUrl = `${env.SUPABASE_URL}/rest/v1/team_memberships?user_id=eq.${token.user_id}&game_mode=eq.${gameMode}&select=team_id&limit=1`;
-  const membershipRes = await fetch(membershipUrl, {
-    headers: {
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-    },
-  });
-  if (!membershipRes.ok) {
-    throw new Error('Failed to fetch team membership');
-  }
-  const membershipRows = (await membershipRes.json()) as TeamMembershipRow[];
+  const membershipRows = await fetchSupabaseJson<TeamMembershipRow[]>(
+    env,
+    `/rest/v1/team_memberships?user_id=eq.${token.user_id}&game_mode=eq.${gameMode}&select=team_id&limit=1`,
+    'Failed to fetch team membership'
+  );
   const teamId = membershipRows[0]?.team_id ?? null;
   // If user is not in a team, return just their own progress
   if (!teamId) {
     return await getSoloProgress(env, token, gameMode);
   }
   // Step 2: Get all team members from team_memberships
-  const membersUrl = `${env.SUPABASE_URL}/rest/v1/team_memberships?team_id=eq.${teamId}&game_mode=eq.${gameMode}&select=user_id`;
-  const membersRes = await fetch(membersUrl, {
-    headers: {
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-    },
-  });
-  if (!membersRes.ok) {
-    throw new Error('Failed to fetch team members');
-  }
-  const members = (await membersRes.json()) as TeamMember[];
-  const memberIds = members.map((m) => m.user_id);
+  const members = await fetchSupabaseJson<TeamMember[]>(
+    env,
+    `/rest/v1/team_memberships?team_id=eq.${teamId}&game_mode=eq.${gameMode}&select=user_id&order=user_id.asc`,
+    'Failed to fetch team members'
+  );
+  const memberIds = members.map((member) => member.user_id).sort();
   // If no members found, return solo progress
   if (memberIds.length === 0) {
     return await getSoloProgress(env, token, gameMode);
@@ -145,27 +129,13 @@ export async function handleGetTeamProgress(
   const seasonNumber = await getGameModeSeasonNumber(env, gameMode);
   const ids = memberIds.join(',');
   const editionSelect = 'user_id,game_edition';
-  const progressUrl = `${env.SUPABASE_URL}/rest/v1/user_game_mode_progress?user_id=in.(${ids})&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=user_id,progress_data`;
-  const editionsUrl = `${env.SUPABASE_URL}/rest/v1/user_progress?user_id=in.(${ids})&select=${editionSelect}`;
-  const [progressRes, editionsRes] = await Promise.all([
-    fetch(progressUrl, {
-      headers: {
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-      },
-    }),
-    fetch(editionsUrl, {
-      headers: {
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-      },
-    }),
+  const progressPath = `/rest/v1/user_game_mode_progress?user_id=in.(${ids})&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=user_id,progress_data` as const;
+  const editionsPath = `/rest/v1/user_progress?user_id=in.(${ids})&select=${editionSelect}` as const;
+  const message = 'Failed to fetch team progress';
+  const [progressRows, editionRows] = await Promise.all([
+    fetchSupabaseJson<ProgressRow[]>(env, progressPath, message),
+    fetchSupabaseJson<EditionRow[]>(env, editionsPath, message),
   ]);
-  if (!progressRes.ok || !editionsRes.ok) {
-    throw new Error('Failed to fetch team progress');
-  }
-  const progressRows = (await progressRes.json()) as ProgressRow[];
-  const editionRows = (await editionsRes.json()) as EditionRow[];
   // Step 4: Fetch task and hideout data (cached)
   const [tasks, hideoutStations, aliases] = await Promise.all([
     getTasks(gameMode),
