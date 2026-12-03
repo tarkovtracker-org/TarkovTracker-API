@@ -79,16 +79,21 @@ function traderLevel(value: unknown): number {
 function traderReputation(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : DEFAULT_TRADER_REPUTATION;
 }
+const isProgressRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+function progressEntries<T>(value: Record<string, T> | undefined): Array<[string, T]> {
+  if (!isProgressRecord(value)) return [];
+  return Object.entries(value).filter(([, entry]) => isProgressRecord(entry));
+}
 /**
  * Stored trader standing, one entry per trader the user has saved. Traders without an entry
  * use the app defaults (level 1, reputation 0).
  */
 function transformTraders(traders: unknown): ProgressResponseTrader[] {
-  if (!traders || typeof traders !== 'object' || Array.isArray(traders)) return [];
-  return Object.entries(traders as Record<string, unknown>).flatMap(([id, data]) => {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return [];
+  if (!isProgressRecord(traders)) return [];
+  return progressEntries(traders).map(([id, data]) => {
     const { level, reputation } = data as TraderProgress;
-    return [{ id, level: traderLevel(level), reputation: traderReputation(reputation) }];
+    return { id, level: traderLevel(level), reputation: traderReputation(reputation) };
   });
 }
 /**
@@ -103,7 +108,9 @@ export function transformProgress(
   fallbackDisplayName?: string | null
 ): ProgressResponseData {
   const pmcFaction = progressData?.pmcFaction ?? 'USEC';
-  const taskCompletions = progressData?.taskCompletions ?? {};
+  const taskCompletions = isProgressRecord(progressData?.taskCompletions)
+    ? progressData.taskCompletions
+    : {};
   // Compute invalid tasks/objectives
   const invalidator = getTaskCatalogInvalidator(tasks) ?? computeInvalidProgress;
   const { invalidTasks, invalidObjectives } = invalidator({
@@ -112,7 +119,7 @@ export function transformProgress(
     pmcFaction,
   });
   // Transform tasks to array format
-  const tasksProgress: ProgressResponseTask[] = Object.entries(taskCompletions).map(
+  const tasksProgress: ProgressResponseTask[] = progressEntries(taskCompletions).map(
     ([id, data]) => {
       const entry: ProgressResponseTask = {
         id,
@@ -128,8 +135,8 @@ export function transformProgress(
     }
   );
   // Transform objectives to array format
-  const taskObjectivesProgress: ProgressResponseObjective[] = Object.entries(
-    progressData?.taskObjectives ?? {}
+  const taskObjectivesProgress: ProgressResponseObjective[] = progressEntries(
+    progressData?.taskObjectives
   ).map(([id, data]) => {
     const entry: ProgressResponseObjective = {
       id,
@@ -144,15 +151,15 @@ export function transformProgress(
     return entry;
   });
   // Transform hideout modules
-  const hideoutModulesProgress: ProgressResponseHideoutModule[] = Object.entries(
-    progressData?.hideoutModules ?? {}
+  const hideoutModulesProgress: ProgressResponseHideoutModule[] = progressEntries(
+    progressData?.hideoutModules
   ).map(([id, data]) => ({
     id,
     complete: data.complete === true,
   }));
   // Transform hideout parts
-  const hideoutPartsProgress: ProgressResponseHideoutPart[] = Object.entries(
-    progressData?.hideoutParts ?? {}
+  const hideoutPartsProgress: ProgressResponseHideoutPart[] = progressEntries(
+    progressData?.hideoutParts
   ).map(([id, data]) => {
     const entry: ProgressResponseHideoutPart = {
       id,

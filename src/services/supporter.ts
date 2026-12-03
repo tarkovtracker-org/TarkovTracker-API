@@ -1,6 +1,7 @@
 import { isKnownTier, type ApiTier } from '../limits';
 import { getMemoryCache, setMemoryCache } from '../utils/memory-cache';
 import type { Env } from '../types';
+import { discardSupabaseBody, fetchSupabase, supabaseFailureReason } from './supabase';
 const TIER_CACHE_TTL_SECONDS = 60;
 const TIER_FETCH_TIMEOUT_MS = 3000;
 interface SupporterRow {
@@ -35,10 +36,11 @@ export async function resolveTier(env: Env, userId: string): Promise<ApiTier> {
       cacheSeconds = tierCacheSeconds(row, tier);
       cacheable = true;
     } else {
+      await discardSupabaseBody(response);
       console.warn('resolveTier supabase error', { status: response.status });
     }
   } catch (error) {
-    console.warn('resolveTier failed, defaulting to free', { error });
+    console.warn('resolveTier failed, defaulting to free', { reason: supabaseFailureReason(error) });
   } finally {
     clearTimeout(timeout);
   }
@@ -68,37 +70,25 @@ const tierCacheSeconds = (row: SupporterRow | undefined, tier: ApiTier): number 
 const isMissingEntitlementView = async (response: Response): Promise<boolean> => {
   if (response.status !== 404) return false;
   try {
-    return ((await response.clone().json()) as { code?: string }).code === 'PGRST205';
+    return (await response.json<{ code?: string }>())?.code === 'PGRST205';
   } catch {
     return false;
   }
 };
-const supporterReadUrl = (base: string, table: string, query: string): string => {
-  const url = new URL(base);
-  if (url.protocol !== 'https:') throw new Error('Supporter entitlement reads require HTTPS');
-  url.pathname = `${url.pathname.replace(/\/+$/, '')}/rest/v1/${table}`;
-  url.search = query;
-  url.hash = '';
-  return url.href;
-};
+const supporterReadUrl = (query: string, table: 'supporter_entitlements' | 'supporters') =>
+  `/rest/v1/${table}${query}` as const;
 const fetchSupporterEntitlement = async (
   env: Env,
   userId: string,
   signal: AbortSignal
 ): Promise<Response> => {
-  const options = {
-    headers: {
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-    },
-    signal,
-  };
   const query = `?user_id=eq.${encodeURIComponent(userId)}&select=tier,status,expires_at&limit=1`;
-  const response = await fetch(
-    supporterReadUrl(env.SUPABASE_URL, 'supporter_entitlements', query),
-    options
+  const response = await fetchSupabase(
+    env,
+    supporterReadUrl(query, 'supporter_entitlements'),
+    { signal }
   );
   if (!(await isMissingEntitlementView(response))) return response;
   // Schema may deploy after the Worker; only a specifically missing view permits legacy reads.
-  return await fetch(supporterReadUrl(env.SUPABASE_URL, 'supporters', query), options);
+  return await fetchSupabase(env, supporterReadUrl(query, 'supporters'), { signal });
 };

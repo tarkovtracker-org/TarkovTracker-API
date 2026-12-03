@@ -263,13 +263,23 @@ async function routeTeamProgress(context: RouteContext): Promise<Response | null
     auth.rlHeaders
   );
 }
+function parseLevel(raw: string): number | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (/\D/.test(decoded)) return null;
+    const level = Number(decoded);
+    return level >= 1 && level <= 79 ? level : null;
+  } catch {
+    return null;
+  }
+}
 async function routeLevel(context: RouteContext): Promise<Response | null> {
-  const match = context.apiPath.match(/^\/progress\/level\/(\d+)$/);
+  const match = context.apiPath.match(/^\/progress\/level\/([^/]+)$/);
   if (!match || context.request.method !== 'POST') return null;
   const auth = await authorize(context, 'WP', 'progress-write', 'POST /progress/level/{level}');
   if (auth instanceof Response) return auth;
-  const level = parseInt(match[1], 10);
-  if (isNaN(level) || level < 1 || level > 79) {
+  const level = parseLevel(match[1]);
+  if (level === null) {
     return errorResponse(
       'Invalid level value (must be 1-79)',
       400,
@@ -466,6 +476,6 @@ async function dispatchAuthenticated(context: RouteContext): Promise<Response> {
       return errorResponse(error.message, 503, origin, reqOrigin, context.rlHeaders);
     }
     console.error('API error:', error);
-    return errorResponse('Internal server error', 500, origin, reqOrigin);
+    return errorResponse('Internal server error', 500, origin, reqOrigin, context.rlHeaders);
   }
 }
