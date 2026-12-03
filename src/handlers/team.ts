@@ -85,8 +85,9 @@ const buildProgressData = async (
 ): Promise<ProgressResponseData> => {
   const rawProgress = extractGameModeData(row);
   const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
-  const fallbackDisplayName =
-    progressData?.displayName?.trim() || (await getUserDisplayName(env, userId));
+  const storedDisplayName =
+    typeof progressData?.displayName === 'string' ? progressData.displayName.trim() : '';
+  const fallbackDisplayName = storedDisplayName || (await getUserDisplayName(env, userId));
   return transformProgress(
     progressData,
     userId,
@@ -117,10 +118,10 @@ export async function handleGetTeamProgress(
   // Step 2: Get all team members from team_memberships
   const members = await fetchSupabaseJson<TeamMember[]>(
     env,
-    `/rest/v1/team_memberships?team_id=eq.${teamId}&game_mode=eq.${gameMode}&select=user_id`,
+    `/rest/v1/team_memberships?team_id=eq.${teamId}&game_mode=eq.${gameMode}&select=user_id&order=user_id.asc`,
     'Failed to fetch team members'
   );
-  const memberIds = members.map((m) => m.user_id);
+  const memberIds = members.map((member) => member.user_id).sort();
   // If no members found, return solo progress
   if (memberIds.length === 0) {
     return await getSoloProgress(env, token, gameMode);

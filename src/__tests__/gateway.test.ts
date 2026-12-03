@@ -1921,6 +1921,59 @@ describe('api-gateway', () => {
       method: 'GET',
       headers: { Authorization: bearerForMode(mode), ...headers },
     });
+  it('falls back to the auth display name for a legacy non-string teammate name', async () => {
+    const baseFetch = createBaseFetchMock({
+      permissions: ['TP'],
+      teamId: 'team-1',
+      teamMembers: ['user-1', 'user-2'],
+    });
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/user_game_mode_progress')) {
+        return jsonResponse([
+          { user_id: 'user-1', progress_data: { displayName: 'Teammate', level: 6 } },
+          { user_id: 'user-2', progress_data: { displayName: 42, level: 7 } },
+        ]);
+      }
+      if (url.pathname.endsWith('/auth/v1/admin/users/user-2')) {
+        return jsonResponse({ user_metadata: { full_name: 'Recovered Name' } });
+      }
+      return baseFetch(input, init);
+    });
+    const response = await worker.fetch(teamProgressRequest(), BASE_ENV);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      data: [
+        { userId: 'user-1', displayName: 'Teammate', playerLevel: 6 },
+        { userId: 'user-2', displayName: 'Recovered Name', playerLevel: 7 },
+      ],
+    });
+  });
+  it('keeps team order and the ETag stable across membership response order changes', async () => {
+    const baseFetch = createBaseFetchMock({ permissions: ['TP'], teamId: 'team-1' });
+    const orders: Array<string | null> = [];
+    const reversed = ['user-2', 'user-1'];
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/team_memberships') && url.searchParams.has('team_id')) {
+        orders.push(url.searchParams.get('order'));
+        const ids = orders.length === 1 ? reversed : [...reversed].reverse();
+        return jsonResponse(ids.map((user_id) => ({ user_id })));
+      }
+      return baseFetch(input, init);
+    });
+    const first = await worker.fetch(teamProgressRequest(), BASE_ENV);
+    expect(first.status).toBe(200);
+    const etag = first.headers.get('ETag');
+    expect(etag).toBeTruthy();
+    const next = await worker.fetch(teamProgressRequest('pvp', { 'If-None-Match': etag! }), BASE_ENV);
+    expect(next.status).toBe(304);
+    expect(next.headers.get('ETag')).toBe(etag);
+    await expect(first.json()).resolves.toMatchObject({
+      data: [{ userId: 'user-1' }, { userId: 'user-2' }],
+    });
+    expect(orders).toEqual(['user_id.asc', 'user_id.asc']);
+  });
   const metadataCases = [
     { provider: 'email', metadata: { full_name: 'QA Member' }, expected: 'QA Member' },
     { provider: 'discord', metadata: { name: 'Legacy#1234' }, expected: 'Legacy' },
