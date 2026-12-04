@@ -92,12 +92,13 @@ export function createTransport({ account, namespace, version }, token, { reques
     const get = (url, name) => readResponse(url, {
       headers: { 'User-Agent': 'TarkovTrackerLimiterOps/1.0' },
     }, name, 18000);
-    const [api, site, profile, verifiedPagesVersion] = await Promise.all([
+    const [api, site, profile] = await Promise.all([
       get('https://api.tarkovtracker.org/health', 'API health'),
       get('https://tarkovtracker.org/', 'Pages health'),
       get('https://tarkovtracker.org/api/profile/70000000-0000-4000-8000-000000000016/pvp', 'Pages limiter'),
       verifyIdentity(),
     ]);
+    await Promise.all([api.body?.cancel(), site.body?.cancel()]);
     if (api.status !== 200 || site.status !== 200 || profile.status !== 404 ||
         (await profile.json().catch(() => null))?.statusMessage !== 'Profile not found') {
       throw new Error('API or Pages smoke probe did not match the live baseline');
@@ -112,7 +113,8 @@ export function createTransport({ account, namespace, version }, token, { reques
         throw new Error('Production telemetry showed elevated API or limiter failures');
       }
       if (result.reads > 0 && result.writes > 0) {
-        return { ...result, api: api.status, pages: site.status, profile: profile.status, pagesVersion: verifiedPagesVersion };
+        const pagesVersion = await verifyIdentity();
+        return { ...result, api: api.status, pages: site.status, profile: profile.status, pagesVersion };
       }
       await wait(10000);
     }

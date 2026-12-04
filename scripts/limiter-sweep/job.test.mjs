@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { seal, unseal } from './seal.mjs';
-import { reviewPage } from './review.mjs';
+import { acceptUnknown, recoverRecorded, reviewPage } from './review.mjs';
 test('reseals clean checkpoints for a new dispatch and rejects pending or foreign checkpoints', () => {
   const dir = mkdtempSync(join(tmpdir(), 'limiter-reseal-test-'));
   const input = join(dir, 'input.sealed');
@@ -49,4 +49,30 @@ test('reviews only the exact saved cursor and rejects apply receipts', () => {
   assert.throws(() => reviewPage(state, null, transport(dry), true), /readback credential/);
   assert.throws(() => reviewPage({ ...state, pending: null }, 'token', transport(dry), true), /reviewed cursor/);
   assert.throws(() => reviewPage({ ...state, cursor: 'other' }, 'token', transport(dry), true), /reviewed cursor/);
+});
+test('requires same-page readback for unknown applies and only verifies recorded applies', async () => {
+  const version = 'version';
+  const reviewed = { version, mode: 'dry-run', listed: 10, candidates: 1, processed: 1,
+    counts: { 'fixed:eligible': 1 }, nextCursor: 'next' };
+  const completedAt = '2026-12-04T02:00:00Z';
+  const state = { version, cursor: 'opaque', pages: 4, listed: 40, processed: 4, deleted: 4, limit: 10,
+    steady: 0, done: false, pending: { cursor: 'opaque', version, dry: reviewed, limit: 10, apply: null } };
+  const calls = [];
+  const transport = (nextCursor) => () => ({ maintain: ({ mode }) => {
+    calls.push(mode);
+    return { ok: true, receipt: { ...reviewed, nextCursor } };
+  }, verify: (at) => { calls.push('verify'); assert.ok(Number.isFinite(Date.parse(at))); return {}; } });
+  await assert.rejects(acceptUnknown({ state }, 'token', transport('other')), /pending page changed/);
+  assert.deepEqual(calls.splice(0), ['dry-run']);
+  const unknown = await acceptUnknown({ state }, 'token', transport('next'));
+  assert.equal(unknown.cursor, state.cursor);
+  assert.equal(unknown.deleted, state.deleted);
+  assert.equal(unknown.unreceiptedApplies, 1);
+  assert.deepEqual(calls.splice(0), ['dry-run', 'verify']);
+  const apply = { ...reviewed, mode: 'apply', counts: { 'fixed:deleted': 1 } };
+  const recorded = { ...state, pending: { ...state.pending, apply, completedAt } };
+  const committed = await recoverRecorded(recorded, 'token', transport('next'));
+  assert.deepEqual(calls, ['verify']);
+  assert.equal(committed.cursor, 'next');
+  assert.equal(committed.deleted, 5);
 });

@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs
 import { isDeepStrictEqual } from 'node:util';
 import { count, runWave } from './core.mjs';
 import { createTransport } from './transport.mjs';
-import { reviewPage } from './review.mjs';
+import { acceptUnknown, recoverRecorded, reviewPage } from './review.mjs';
 import { seal, unseal } from './seal.mjs';
 const { CLOUDFLARE_API_TOKEN: token, LIM_SWEEP_KEY: key, GITHUB_RUN_ID: runId, GITHUB_RUN_NUMBER: runNumber } = process.env;
 delete process.env.LIM_SWEEP_KEY;
@@ -25,11 +25,11 @@ function validate(state) {
 }
 function summary(state) {
   return { batches: state.pages, listed: state.listed, inspected: state.processed, deleted: state.deleted,
-    complete: state.done, pending: Boolean(state.pending) };
+    unreceiptedApplies: state.unreceiptedApplies ?? 0, complete: state.done, pending: Boolean(state.pending) };
 }
-function priorCheckpoint(run) {
+function priorPayload(run) {
   if (!/^[0-9]+$/.test(run ?? '')) throw new Error('Expected the original workflow run ID');
-  return validate(unseal(readFileSync(input, 'utf8').trim(), key, `run:${run}`).state);
+  return unseal(readFileSync(input, 'utf8').trim(), key, `run:${run}`);
 }
 async function slice(initial) {
   if (!token || !/^[0-9]+$/.test(runId ?? '') || !process.env.GITHUB_STEP_SUMMARY) {
@@ -89,13 +89,20 @@ async function slice(initial) {
 }
 try {
   if (command === 'seal-initial' || command === 'reseal') {
-    const state = command === 'seal-initial' ? validate(JSON.parse(readFileSync(input, 'utf8'))) : priorCheckpoint(priorRunId);
+    const state = command === 'seal-initial' ? validate(JSON.parse(readFileSync(input, 'utf8'))) : validate(priorPayload(priorRunId).state);
     if (state.pending || state.done) throw new Error('The initial checkpoint must be clean and incomplete');
     write(output, seal({ state }, key, `initial:${runNumber}`));
   } else if (command === 'initial' || command === 'continue') {
     await slice(command === 'initial');
   } else if (command === 'review-pending' || command === 'review-checkpoint') {
-    console.log(JSON.stringify(reviewPage(priorCheckpoint(output), token, createTransport, command === 'review-pending')));
+    console.log(JSON.stringify(reviewPage(validate(priorPayload(output).state), token, createTransport, command === 'review-pending')));
+  } else if (command === 'recover-recorded' || command === 'accept-unknown-apply') {
+    const payload = priorPayload(priorRunId);
+    const state = validate(payload.state);
+    const recovered = command === 'recover-recorded' ? await recoverRecorded(state, token, createTransport)
+      : await acceptUnknown({ ...payload, state }, token, createTransport);
+    if (!recovered.done) write(output, seal({ state: recovered }, key, `initial:${runNumber}`));
+    console.log(JSON.stringify(summary(recovered)));
   } else {
     throw new Error('Invalid sweep command');
   }

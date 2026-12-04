@@ -229,7 +229,13 @@ page. If its apply remains pending, use `node scripts/limiter-sweep/job.mjs revi
 This dry-runs the same input cursor. Review that evidence before authorizing another apply. A
 clean, incomplete checkpoint can be prepared for a new dispatch with `node
 scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
-key and the next run number. If a forcibly terminated runner has no final artifact, use the last
+key and the next run number. If the checkpoint contains a complete apply receipt, `recover-recorded`
+with the same arguments verifies production health and reseals without a new apply. For a missing
+apply receipt, `accept-unknown-apply` requires an explicit operator decision. It checks the same
+page read-only, preserves the input cursor, and increments the unreceipted-apply total without
+estimating how many records the interrupted apply deleted.
+
+If a forcibly terminated runner has no final artifact, use the last
 available verified slice artifact as the earliest possible input cursor. Run `node
 scripts/limiter-sweep/job.mjs review-checkpoint <checkpoint.sealed> <prior-run-id>` against that
 cursor and review the potentially replayed range before continuing. Preserve the uncertainty about
