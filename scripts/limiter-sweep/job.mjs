@@ -116,7 +116,7 @@ try {
   }
 } catch (error) {
   const message = error instanceof Error ? error.message : '';
-  const reason = /^(Invalid production checkpoint|The approved Worker or Pages deployment or binding changed|The verification window did not contain ordinary API reads and writes|Pages deployment changed during verification|Production telemetry showed elevated API or limiter failures|API or Pages smoke probe did not match the live baseline|The apply receipt did not match the reviewed page|Apply exited unsuccessfully\. Its outcome requires review\.|The hosted canary did not reach a verified checkpoint|Inventory cursor did not advance)$/.test(message)
+  const reason = /^(Invalid production checkpoint|The approved Worker or Pages deployment or binding changed|The verification window did not contain ordinary API reads and writes|Pages deployment changed during verification|Production telemetry showed elevated API or limiter failures|API or Pages smoke probe did not match the live baseline|The apply receipt did not match the reviewed page|Apply exited unsuccessfully\. Its outcome requires review\.|The hosted canary did not reach a verified checkpoint|The hosted canary reported a partial apply|Inventory cursor did not advance)$/.test(message)
     ? message : 'The operation could not be verified';
   console.error(`Limiter sweep stopped. ${reason} Review the checkpoint and any pending apply before a new run.`);
   process.exitCode = 1;
