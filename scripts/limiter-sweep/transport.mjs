@@ -1,0 +1,129 @@
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+const repo = resolve(import.meta.dirname, '../..');
+export function createTransport({ account, namespace, version }, token) {
+  async function readResponse(url, settings, label, timeout, retryStatus = false) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch(url, {
+          ...settings, redirect: 'error', signal: AbortSignal.timeout(timeout),
+        });
+        if (!retryStatus || attempt === 2 || (response.status !== 429 && response.status < 500)) {
+          return response;
+        }
+        await response.body?.cancel();
+      } catch (error) {
+        if (attempt === 2) {
+          const code = error.cause?.code ?? error.code ?? error.name;
+          throw new Error('Verification transport failed at ' + label + ' (' +
+            (/^[A-Za-z0-9_]+$/.test(String(code)) ? code : 'unknown') + ')');
+        }
+      }
+      await sleep(1000 * (attempt + 1));
+    }
+  }
+  async function provider(path, body) {
+    const response = await readResponse('https://api.cloudflare.com/client/v4/accounts/' + account + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    }, 'Cloudflare checks', 22000, true);
+    if (!response.ok) throw new Error('Cloudflare ' + path + ' returned HTTP ' + response.status);
+    const json = await response.json();
+    if (!json.success) throw new Error('Cloudflare ' + path + ' rejected the check');
+    return json.result;
+  }
+  async function verifyIdentity() {
+    const nsName = 'API_GATEWAY_LIMITER';
+    const worker = '/workers/scripts/api-gateway';
+    const [deployment, settings, tracker] = await Promise.all([
+      provider(worker + '/deployments'), provider(worker + '/settings'), provider('/pages/projects/tarkovtracker'),
+    ]);
+    const active = (deployment.deployments ?? deployment)[0]?.versions;
+    const pagesBinding = tracker.deployment_configs?.production?.durable_object_namespaces?.[nsName];
+    const pagesDeployment = tracker.canonical_deployment;
+    if (active?.length !== 1 || active[0].version_id !== version || active[0].percentage !== 100 ||
+        !settings.bindings?.some(binding => binding.name === nsName && binding.namespace_id === namespace &&
+          binding.class_name === 'ApiGatewayRateLimiter') ||
+        pagesBinding?.namespace_id !== namespace || pagesBinding.class_name !== 'ApiGatewayRateLimiter' ||
+        pagesBinding.service !== 'api-gateway' || pagesDeployment?.environment !== 'production' ||
+        pagesDeployment?.latest_stage?.status !== 'success' || !pagesDeployment.id) {
+      throw new Error('The approved Worker or Pages deployment or binding changed');
+    }
+    return pagesDeployment.id;
+  }
+  const workerService = { key: '$metadata.service', operation: 'eq', type: 'string', value: 'api-gateway' };
+  const method = { type: 'string', value: '$workers.event.request.method' };
+  const status = { type: 'number', value: '$workers.event.response.status' };
+  async function counts(start) {
+    const to = Date.now() - 2000;
+    const from = Math.min(to - 5000, Math.max(to - 5 * 60_000, Date.parse(start)));
+    const aggregate = (suffix, extra, groupBys) => provider('/workers/observability/telemetry/query', {
+      queryId: 'limiter16-operator-' + suffix, dry: true, view: 'calculations', ignoreSeries: true,
+      timeframe: { from, to }, parameters: {
+        filters: [workerService, ...extra], filterCombination: 'and', groupBys,
+        calculations: [{ operator: 'count', alias: 'events' }],
+      },
+    });
+    const result = await Promise.all([
+      aggregate('requests', [], [method, status]),
+      aggregate('quota', [{ key: 'event', operation: 'eq', type: 'string', value: 'daily_quota_unavailable' }], []),
+      aggregate('abuse', [{ key: 'event', operation: 'eq', type: 'string', value: 'abuse_gate_unavailable' }], []),
+    ]);
+    const byRequest = result[0].calculations[0].aggregates;
+    const group = (row) => Object.fromEntries((row.group ?? row.groups ?? []).map(entry => [entry.key, entry.value]));
+    function sum(rows, matches) {
+      return rows.reduce((total, row) => total + (matches(group(row)) ? Number(row.value) : 0), 0);
+    }
+    return {
+      reads: sum(byRequest, g => g[method.value] === 'GET' && [200, 304].includes(Number(g[status.value]))),
+      writes: sum(byRequest, g => g[method.value] === 'POST' && Number(g[status.value]) === 200),
+      fiveHundreds: sum(byRequest, g => Number(g[status.value]) >= 500 && Number(g[status.value]) < 600),
+      quotaTimeouts: sum(result[1].calculations[0].aggregates, () => true),
+      abuseErrors: sum(result[2].calculations[0].aggregates, () => true),
+    };
+  }
+  async function verify(start) {
+    const get = (url, name) => readResponse(url, {
+      headers: { 'User-Agent': 'TarkovTrackerLimiterOps/1.0' },
+    }, name, 18000);
+    const [api, site, profile, verifiedPagesVersion] = await Promise.all([
+      get('https://api.tarkovtracker.org/health', 'API health'),
+      get('https://tarkovtracker.org/', 'Pages health'),
+      get('https://tarkovtracker.org/api/profile/70000000-0000-4000-8000-000000000016/pvp', 'Pages limiter'),
+      verifyIdentity(),
+    ]);
+    if (api.status !== 200 || site.status !== 200 || profile.status !== 404 ||
+        (await profile.json().catch(() => null))?.statusMessage !== 'Profile not found') {
+      throw new Error('API or Pages smoke probe did not match the live baseline');
+    }
+    for (let attempt = 0; attempt < 7; attempt++) {
+      const result = await counts(start);
+      if (result.fiveHundreds > 2 || result.quotaTimeouts > 2 || result.abuseErrors > 0) {
+        throw new Error('Production telemetry showed elevated API or limiter failures');
+      }
+      if (result.reads > 0 && result.writes > 0) {
+        return { ...result, api: api.status, pages: site.status, profile: profile.status, pagesVersion: verifiedPagesVersion };
+      }
+      await sleep(10000);
+    }
+    throw new Error('The verification window did not contain ordinary API reads and writes');
+  }
+  function maintain({ mode, cursor, limit }) {
+    const args = ['scripts/limiter-maintenance.mjs', '--account', account, '--namespace', namespace,
+      '--version', version, '--limit', String(limit)];
+    if (cursor !== null) args.push('--cursor', cursor);
+    if (mode === 'apply') args.push('--apply');
+    const result = spawnSync(process.execPath, args, {
+      cwd: repo, timeout: 180_000, encoding: 'utf8', windowsHide: true, maxBuffer: 64_000,
+      env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token,
+        WRANGLER_SEND_METRICS: 'false' },
+    });
+    let receipt = null;
+    try { if (result.stdout?.trim()) receipt = JSON.parse(result.stdout); } catch {}
+    return { ok: result.status === 0 && receipt !== null, receipt, exit: result.status,
+      timedOut: result.error?.code === 'ETIMEDOUT' };
+  }
+return { maintain, verify, verifyIdentity };
+}

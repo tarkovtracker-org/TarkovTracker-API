@@ -1,0 +1,70 @@
+name: Issue 16 cleanup slice
+on:
+  workflow_call:
+    inputs:
+      slice:
+        type: number
+        required: true
+      checkpoint:
+        type: string
+        required: false
+    outputs:
+      complete:
+        value: ${{ jobs.sweep.outputs.complete }}
+permissions: {}
+jobs:
+  sweep:
+    if: github.repository == 'tarkovtracker-org/TarkovTracker-API' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      complete: ${{ steps.sweep.outputs.complete }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned dependencies
+        run: |
+          corepack enable pnpm
+          corepack prepare "$(node -p 'require("./package.json").packageManager')" --activate
+          test "$(pnpm --version)" = 11.14.0
+          pnpm install --frozen-lockfile
+      - name: Fetch checkpoint
+        env:
+          SLICE: ${{ inputs.slice }}
+          INITIAL: ${{ inputs.checkpoint }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$SLICE" -ge 1 && test "$SLICE" -le 8
+          if [ "$SLICE" = 1 ]; then
+            test -n "$INITIAL"
+            printf '%s\n' "$INITIAL" > "$RUNNER_TEMP/input.sealed"
+          else
+            gh run download "$GITHUB_RUN_ID" --name "limiter-slice-$((SLICE - 1))" --dir "$RUNNER_TEMP/previous-slice"
+            mv "$RUNNER_TEMP/previous-slice/checkpoint.sealed" "$RUNNER_TEMP/input.sealed"
+          fi
+      - name: Dry-run, apply, and verify bounded batches
+        id: sweep
+        env:
+          SLICE: ${{ inputs.slice }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          LIM_SWEEP_KEY: ${{ secrets.LIM_SWEEP_KEY }}
+        run: |
+          mode=continue
+          if [ "$SLICE" = 1 ]; then mode=initial; fi
+          node scripts/limiter-sweep/job.mjs "$mode" "$RUNNER_TEMP/input.sealed" "$RUNNER_TEMP/checkpoint.sealed"
+      - name: Save encrypted checkpoint
+        if: "!cancelled() && steps.sweep.outcome != 'skipped'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: limiter-slice-${{ inputs.slice }}
+          path: ${{ runner.temp }}/checkpoint.sealed*
+          if-no-files-found: error
+          retention-days: 2

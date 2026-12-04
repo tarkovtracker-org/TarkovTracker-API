@@ -1,0 +1,104 @@
+name: Finish issue 16 limiter cleanup
+on:
+  workflow_dispatch:
+    inputs:
+      checkpoint:
+        description: Encrypted checkpoint from the verified production sweep
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: issue-16-limiter-cleanup
+  cancel-in-progress: false
+jobs:
+  slice-1:
+    if: github.repository == 'tarkovtracker-org/TarkovTracker-API' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 1
+      checkpoint: ${{ inputs.checkpoint }}
+  slice-2:
+    needs: slice-1
+    if: needs.slice-1.outputs.complete == 'false'
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 2
+  slice-3:
+    needs: slice-2
+    if: needs.slice-2.outputs.complete == 'false'
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 3
+  slice-4:
+    needs: slice-3
+    if: needs.slice-3.outputs.complete == 'false'
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 4
+  slice-5:
+    needs: slice-4
+    if: needs.slice-4.outputs.complete == 'false'
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 5
+  slice-6:
+    needs: slice-5
+    if: needs.slice-5.outputs.complete == 'false'
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 6
+  slice-7:
+    needs: slice-6
+    if: needs.slice-6.outputs.complete == 'false'
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 7
+  slice-8:
+    needs: slice-7
+    if: needs.slice-7.outputs.complete == 'false'
+    uses: ./.github/workflows/issue-16-limiter-slice.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      slice: 8
+  close-verified-issue:
+    needs: [slice-1, slice-2, slice-3, slice-4, slice-5, slice-6, slice-7, slice-8]
+    if: always() && !cancelled() && github.repository == 'tarkovtracker-org/TarkovTracker-API' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Close issue after the terminal cursor and health verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPLETE: ${{ contains(needs.*.outputs.complete, 'true') }}
+        run: |
+          if [ "$COMPLETE" != 'true' ]; then
+            echo 'The bounded run ended before the verified terminal cursor.' >&2
+            exit 1
+          fi
+          gh issue close 16 --repo "$GITHUB_REPOSITORY" --reason completed --comment \
+            "The production limiter sweep reached its terminal cursor. The final batch passed API and Pages health checks. Aggregate results and the encrypted checkpoint are in [the verified workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."

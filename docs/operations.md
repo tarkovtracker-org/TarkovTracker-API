@@ -204,6 +204,22 @@ Platform references: [storage deletion/PITR](https://developers.cloudflare.com/d
 Cloudflare's [workerd metadata source](https://github.com/cloudflare/workerd/blob/main/src/workerd/util/sqlite-metadata.h)
 identifies `_cf_METADATA` as platform alarm metadata, not application state.
 
+### One-time hosted continuation for issue #16
+
+The manually dispatched `Finish issue 16 limiter cleanup` workflow runs at most eight serial
+4½-hour slices. Use the protected `issue-16-maintenance` environment, restricted to `main`, with
+the approved account-scoped, expiring `CLOUDFLARE_API_TOKEN` and a fresh 32-byte random base64url
+`LIM_SWEEP_KEY`. Confirm the local operator has stopped with a verified checkpoint and no pending
+apply before sealing it with `node scripts/limiter-sweep/job.mjs seal-initial <input> <output>`.
+Pass the sealed file contents as the dispatch input. Keep the key in the environment secret.
+
+Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
+before each apply, and checks API and Pages health before advancing. Slices pass only encrypted
+checkpoints to their next job in the same run. A failed or canceled slice stops the chain. Verify
+its receipts and the last attempted cursor before any new dispatch. A terminal cursor verified by
+a successful slice allows the workflow to close #16. Revoke the Cloudflare token and remove both
+environment secrets once the run and its receipts have been reviewed.
+
 ## Conditional solo progress rollout
 
 The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's
