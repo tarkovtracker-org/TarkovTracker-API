@@ -40,7 +40,9 @@ async function slice(initial) {
   let state = validate(payload.state);
   if (state.pending) throw new Error('Review the pending intent before starting a new slice');
   const canaryTarget = initial ? state.pages + 1 : Infinity;
-  if (initial) state = { ...state, limit: Math.min(25, state.limit), steady: 0 };
+  const continuationLimit = state.limit;
+  const canaryLimit = Math.min(25, continuationLimit);
+  if (initial) state = { ...state, limit: canaryLimit, steady: 0 };
   let recent = payload.recent ?? [];
   const transport = createTransport(state, token);
   const budget = Date.now() + 4.5 * 60 * 60_000;
@@ -65,7 +67,7 @@ async function slice(initial) {
       await runWave(state, io, initial ? 1 : 60);
     } catch (error) {
       if (state.pending?.apply && verifiedRetryCursor !== state.cursor &&
-          /^(The verification window did not contain ordinary API reads and writes|Verification transport failed at )/.test(error.message)) {
+          /^(The verification window did not contain ordinary API reads and writes|Verification transport failed at |Pages deployment changed during verification)/.test(error.message)) {
         verifiedRetryCursor = state.cursor;
         await runWave(state, { ...io, shouldStop: () => true }, 1);
         continue;
@@ -87,6 +89,7 @@ async function slice(initial) {
   }
   if (initial && state.pages !== canaryTarget) throw new Error('The hosted canary did not reach a verified checkpoint');
   await transport.verify(new Date(Date.now() - 3 * 60_000).toISOString());
+  if (initial && state.limit === canaryLimit) save({ ...state, limit: continuationLimit, steady: 0 });
   const result = summary(state);
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`\n`);
   appendFileSync(process.env.GITHUB_OUTPUT, `complete=${result.complete}\n`);

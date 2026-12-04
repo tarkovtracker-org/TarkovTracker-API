@@ -219,6 +219,8 @@ user, and remove it when finished. Set `GITHUB_RUN_NUMBER` for the sealing proce
 dispatch number for this workflow.
 Pass the sealed file contents as the dispatch input. A handoff prepared for an earlier run number
 cannot be consumed by a later queued run.
+GitHub's run retry buttons are intentionally no-ops for cleanup. Use a new manual dispatch with a
+reviewed handoff for its new run number.
 
 Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
 before each apply, and checks API and Pages health before advancing. Slices pass only encrypted
@@ -234,7 +236,8 @@ clean, incomplete checkpoint can be prepared for a new dispatch with `node
 scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
 key and the next run number. If the checkpoint contains a retained apply receipt, `recover-recorded`
 with the same arguments checks it against the saved dry run, verifies production health, and reseals
-without a new apply. Review any proxy cleanup failure before using this command. For a missing
+without a new apply if the recovered cursor has more pages. A terminal recovery prints summary
+evidence without producing a continuation. Review any proxy cleanup failure before using this command. For a missing
 apply receipt, `accept-unknown-apply` requires an explicit operator decision. It checks the same
 page read-only, preserves the input cursor, and increments the unreceipted-apply total without
 estimating how many records the interrupted apply deleted.
