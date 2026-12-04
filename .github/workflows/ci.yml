@@ -37,6 +37,7 @@ jobs:
       - run: pnpm run types:check
       - run: pnpm run validate:openapi
       - run: pnpm run test
+      - run: node --test scripts/limiter-sweep/*.test.mjs
       - run: pnpm run build
       - name: Record reproducible candidate package
         shell: bash
@@ -124,10 +125,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Lint GitHub Actions workflows
-        # Same pinned, checksum-verified actionlint and zizmor releases as TarkovTracker.
+        # Pin and verify both tools. Actionlint 1.7.12 supports workflow YAML aliases.
         env:
-          ACTIONLINT_VERSION: 1.7.7
-          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
           ZIZMOR_VERSION: 1.30.1
           ZIZMOR_SHA256: e65324f4430c2717591937edcec90ccbefaf14c174f8ec9415e03ca875b46e1a
           # Read-only token enables zizmor's online audits (impostor commits, known-vulnerable actions).

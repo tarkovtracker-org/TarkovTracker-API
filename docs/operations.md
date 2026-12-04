@@ -204,6 +204,56 @@ Platform references: [storage deletion/PITR](https://developers.cloudflare.com/d
 Cloudflare's [workerd metadata source](https://github.com/cloudflare/workerd/blob/main/src/workerd/util/sqlite-metadata.h)
 identifies `_cf_METADATA` as platform alarm metadata, not application state.
 
+### One-time hosted continuation for issue #16
+
+The manually dispatched `Finish issue 16 limiter cleanup` workflow runs a canary of at most 25
+objects, followed by at most seven serial 4½-hour slices. Use the protected
+`issue-16-maintenance` environment, restricted to `main`, with
+the approved account-scoped, expiring `CLOUDFLARE_API_TOKEN` and a fresh 32-byte random base64url
+`LIM_SWEEP_KEY`. Confirm the local operator has stopped with a verified checkpoint and no pending
+apply before sealing it with `node scripts/limiter-sweep/job.mjs seal-initial <input> <output>`.
+Generate the key once, install it as the environment secret, and provide it through `LIM_SWEEP_KEY`
+only to the local sealing process. If a recovery copy is needed, store `LIM_SWEEP_KEY` outside the
+checkout in an approved operating-system credential store, such as Windows DPAPI for the current
+user, and remove it when finished. Set `GITHUB_RUN_NUMBER` for the sealing process to the next
+dispatch number for this workflow.
+Pass the sealed file contents as the dispatch input. A handoff prepared for an earlier run number
+cannot be consumed by a later queued run.
+GitHub's run retry buttons are intentionally no-ops for cleanup. Use a new manual dispatch with a
+reviewed handoff for its new run number.
+
+Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
+before each apply, and checks API and Pages health before advancing. A partial apply fails the
+canary. During later slices a verified partial receipt can be accounted for once at the same
+cursor, with a new successful dry run and fresh deployment checks before any further apply.
+Slices pass only encrypted
+checkpoints to their next job in the same run. The inspected total counts completed pages so
+partial inspections that are repeated at the same cursor are counted once. Confirmed partial
+deletions are included in the deleted total.
+
+A failed or canceled slice stops the chain. Check the encrypted receipts for the last attempted
+page. If its apply remains pending, use `node scripts/limiter-sweep/job.mjs review-pending
+<checkpoint.sealed> <prior-run-id>` with the original key and a temporary Cloudflare credential.
+This dry-runs the same input cursor. Review that evidence before authorizing another apply. A
+clean, incomplete checkpoint can be prepared for a new dispatch with `node
+scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
+key and the next run number. If the checkpoint contains a retained apply receipt, `recover-recorded`
+with the same arguments checks it against the saved dry run, verifies production health, and reseals
+without a new apply if the recovered cursor has more pages. A terminal recovery prints summary
+evidence without producing a continuation. Review any proxy cleanup failure before using this command. For a missing
+apply receipt, `accept-unknown-apply` requires an explicit operator decision. It checks the same
+page read-only, preserves the input cursor, and increments the unreceipted-apply total without
+estimating how many records the interrupted apply deleted.
+
+If a forcibly terminated runner has no final artifact, use the last
+available verified slice artifact as the earliest possible input cursor. Run `node
+scripts/limiter-sweep/job.mjs review-checkpoint <checkpoint.sealed> <prior-run-id>` against that
+cursor and review the potentially replayed range before continuing. Preserve the uncertainty about
+deletions for which the interrupted runner supplied no receipt.
+
+A terminal cursor verified by a successful slice allows the workflow to close #16. Revoke the
+Cloudflare token and remove both environment secrets once the run and its receipts are reviewed.
+
 ## Conditional solo progress rollout
 
 The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's
