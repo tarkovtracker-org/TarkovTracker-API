@@ -99,7 +99,7 @@ try {
   } else if (command === 'recover-recorded' || command === 'accept-unknown-apply') {
     const payload = priorPayload(priorRunId);
     const state = validate(payload.state);
-    const recovered = command === 'recover-recorded' ? await recoverRecorded(state, token, createTransport)
+    const recovered = command === 'recover-recorded' ? await recoverRecorded({ ...payload, state }, token, createTransport)
       : await acceptUnknown({ ...payload, state }, token, createTransport);
     if (!recovered.done) write(output, seal({ state: recovered }, key, `initial:${runNumber}`));
     console.log(JSON.stringify(summary(recovered)));

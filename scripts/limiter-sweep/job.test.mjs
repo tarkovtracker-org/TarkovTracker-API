@@ -71,8 +71,21 @@ test('requires same-page readback for unknown applies and only verifies recorded
   assert.deepEqual(calls.splice(0), ['dry-run', 'verify']);
   const apply = { ...reviewed, mode: 'apply', counts: { 'fixed:deleted': 1 } };
   const recorded = { ...state, pending: { ...state.pending, apply, completedAt } };
-  const committed = await recoverRecorded(recorded, 'token', transport('next'));
+  const committed = await recoverRecorded({ state: recorded }, 'token', transport('next'));
   assert.deepEqual(calls, ['verify']);
   assert.equal(committed.cursor, 'next');
   assert.equal(committed.deleted, 5);
+  calls.length = 0;
+  const recent = [
+    { event: 'dry-run', page: 5, cursor: 'opaque', limit: 10, result: { receipt: reviewed } },
+    { event: 'apply', page: 5, cursor: 'opaque', limit: 10,
+      result: { exit: 1, timedOut: false, receipt: { ...apply, cleanupFailed: true } } },
+  ];
+  assert.equal((await recoverRecorded({ state, recent }, 'token', transport('next'))).deleted, 5);
+  assert.deepEqual(calls.splice(0), ['verify']);
+  recent[1].result.receipt = { ...apply, processed: 0, counts: { error: 1 } };
+  const partial = await recoverRecorded({ state, recent }, 'token', transport('next'));
+  assert.equal(partial.cursor, 'opaque');
+  assert.equal(partial.pending, null);
+  assert.deepEqual(calls, ['verify']);
 });

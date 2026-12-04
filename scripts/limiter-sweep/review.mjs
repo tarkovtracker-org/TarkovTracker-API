@@ -16,13 +16,36 @@ export function reviewPage(state, token, createTransport, pendingOnly) {
     matchesPageBounds, matchesReviewedPage: dry ? matchesPageBounds &&
       candidates === dry.candidates && processed === dry.processed : null };
 }
-import { runWave } from './core.mjs';
-export async function recoverRecorded(state, token, createTransport) {
-  if (!token || !state.pending?.apply || !Number.isFinite(Date.parse(state.pending.completedAt))) {
+import { isDeepStrictEqual } from 'node:util';
+import { count, runWave } from './core.mjs';
+export async function recoverRecorded({ state, recent = [] }, token, createTransport) {
+  const pending = state.pending;
+  if (!token || !pending || pending.cursor !== state.cursor || pending.version !== state.version) {
     throw new Error('Expected a recorded apply and readback credential');
   }
-  const { verify } = createTransport(state, token);
-  return runWave(state, { verify, shouldStop: () => true, record: () => {}, save: () => {} }, 1);
+  const transport = createTransport(state, token);
+  const io = { verify: transport.verify, shouldStop: () => true, record: () => {}, save: () => {},
+    now: () => new Date().toISOString() };
+  if (pending.apply) return runWave(state, io, 1);
+  const index = recent.findLastIndex(entry => entry.event === 'apply' && entry.cursor === state.cursor &&
+    entry.page === state.pages + 1 && entry.limit === pending.limit);
+  const attempt = recent[index]?.result;
+  const dry = recent[index - 1];
+  if (dry?.event !== 'dry-run' || dry.cursor !== pending.cursor || dry.limit !== pending.limit ||
+      !isDeepStrictEqual(dry.result?.receipt, pending.dry) || !attempt?.receipt || attempt.timedOut) {
+    throw new Error('Expected a matching retained apply receipt');
+  }
+  const receipt = attempt.receipt;
+  const apply = { ...receipt, cleanupFailed: false };
+  if (apply.counts?.error > 0) return runWave(state, { ...io, findPendingReceipt: () => apply }, 1);
+  if (count(apply, 'deleted') > count(pending.dry, 'eligible')) {
+    return runWave(state, { ...io, findPendingReceipt: () => apply, recoverExpired: true,
+      verifyIdentity: transport.verifyIdentity, maintain: (job) => {
+        if (job.mode !== 'dry-run') throw new Error('Recorded recovery only permits a dry run');
+        return transport.maintain(job);
+      } }, 1);
+  }
+  return runWave({ ...state, pending: { ...pending, apply, completedAt: io.now() } }, io, 1);
 }
 export async function acceptUnknown({ state, recent }, token, createTransport) {
   const pending = state.pending;

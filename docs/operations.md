@@ -212,8 +212,10 @@ the approved account-scoped, expiring `CLOUDFLARE_API_TOKEN` and a fresh 32-byte
 `LIM_SWEEP_KEY`. Confirm the local operator has stopped with a verified checkpoint and no pending
 apply before sealing it with `node scripts/limiter-sweep/job.mjs seal-initial <input> <output>`.
 Generate the key once, install it as the environment secret, and provide it through `LIM_SWEEP_KEY`
-only to the local sealing process. Keep any retained recovery copy encrypted and remove it when
-finished. Set `GITHUB_RUN_NUMBER` for that process to the next dispatch number for this workflow.
+only to the local sealing process. If a recovery copy is needed, store `LIM_SWEEP_KEY` outside the
+checkout in an approved operating-system credential store, such as Windows DPAPI for the current
+user, and remove it when finished. Set `GITHUB_RUN_NUMBER` for the sealing process to the next
+dispatch number for this workflow.
 Pass the sealed file contents as the dispatch input. A handoff prepared for an earlier run number
 cannot be consumed by a later queued run.
 
@@ -229,8 +231,9 @@ page. If its apply remains pending, use `node scripts/limiter-sweep/job.mjs revi
 This dry-runs the same input cursor. Review that evidence before authorizing another apply. A
 clean, incomplete checkpoint can be prepared for a new dispatch with `node
 scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
-key and the next run number. If the checkpoint contains a complete apply receipt, `recover-recorded`
-with the same arguments verifies production health and reseals without a new apply. For a missing
+key and the next run number. If the checkpoint contains a retained apply receipt, `recover-recorded`
+with the same arguments checks it against the saved dry run, verifies production health, and reseals
+without a new apply. Review any proxy cleanup failure before using this command. For a missing
 apply receipt, `accept-unknown-apply` requires an explicit operator decision. It checks the same
 page read-only, preserves the input cursor, and increments the unreceipted-apply total without
 estimating how many records the interrupted apply deleted.
