@@ -24,6 +24,13 @@ function providerFixture({ boundNamespace = state.namespace, abuseErrors = 0, pa
       assert.match(address.pathname, /\/telemetry\/query$/);
       const query = JSON.parse(settings.body);
       assert.equal(query.dry, true);
+      if (query.queryId.endsWith('requests')) {
+        const route = query.parameters.filters.find(({ key }) => key === '$workers.event.request.url');
+        assert.equal(route.operation, 'regex');
+        const pattern = new RegExp(route.value);
+        assert.ok(pattern.test('https://api.tarkovtracker.org/api/v2/progress'));
+        assert.ok(!pattern.test('https://api.tarkovtracker.org/health'));
+      }
       const row = (verb) => ({ group: [{ key: method, value: verb }, { key: status, value: 200 }], value: 1 });
       const aggregates = query.queryId.endsWith('requests') ? [row('GET'), row('POST')]
         : query.queryId.endsWith('abuse') ? [{ value: abuseErrors }] : [];

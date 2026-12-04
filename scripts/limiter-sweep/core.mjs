@@ -2,6 +2,10 @@ const sizes = [10, 25, 50, 100];
 export function count(receipt, status) {
   return ['fixed', 'sliding'].reduce((total, type) => total + (receipt.counts[type + ':' + status] ?? 0), 0);
 }
+function sameCounts(left, right) {
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])]
+    .every(key => (left[key] ?? 0) === (right[key] ?? 0));
+}
 function valid(receipt, mode, limit, version, partial = false) {
   if (!receipt || receipt.version !== version || receipt.mode !== mode || receipt.cleanupFailed ||
       !Number.isInteger(receipt.listed) || receipt.listed < 0 || receipt.listed > limit ||
@@ -48,17 +52,23 @@ async function reconcileExpired(state, io) {
   }
   if (!valid(dry, 'dry-run', limit, version) || !valid(apply, 'apply', limit, version) ||
       apply.listed !== dry.listed || apply.nextCursor !== dry.nextCursor || apply.processed !== dry.processed ||
-      [...new Set([...Object.keys(expected), ...Object.keys(apply.counts)])]
-        .some(key => (expected[key] ?? 0) !== (apply.counts[key] ?? 0))) {
+      !sameCounts(expected, apply.counts)) {
     throw new Error('The apply receipt did not match the reviewed page');
   }
   await io.verifyIdentity();
   const fresh = await io.maintain({ mode: 'dry-run', cursor: state.cursor, limit });
   io.record({ event: 'reconcile-expired-dry-run', page: state.pages + 1, cursor: state.cursor, limit, result: fresh });
   if (!fresh.ok || !valid(fresh.receipt, 'dry-run', limit, version) ||
-      fresh.receipt.listed !== dry.listed || fresh.receipt.nextCursor !== dry.nextCursor ||
-      fresh.receipt.processed > dry.processed || dry.processed - fresh.receipt.processed > count(apply, 'deleted') ||
-      (fresh.receipt.counts['unknown:empty'] ?? 0) !== fresh.receipt.processed) {
+      fresh.receipt.listed !== dry.listed || fresh.receipt.nextCursor !== dry.nextCursor) {
+    throw new Error('The apply receipt did not match the reviewed page');
+  }
+  const removed = dry.processed - fresh.receipt.processed;
+  const deleted = count(apply, 'deleted');
+  const retained = { ...apply.counts };
+  delete retained['fixed:deleted'];
+  delete retained['sliding:deleted'];
+  retained['unknown:empty'] = (retained['unknown:empty'] ?? 0) + deleted - removed;
+  if (removed < 0 || removed > deleted || !sameCounts(retained, fresh.receipt.counts)) {
     throw new Error('The apply receipt did not match the reviewed page');
   }
   return commitPage(state, dry, apply, io.now(), io);

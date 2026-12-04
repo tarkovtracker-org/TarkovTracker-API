@@ -58,6 +58,8 @@ export function createTransport({ account, namespace, version }, token, { reques
   const workerService = { key: '$metadata.service', operation: 'eq', type: 'string', value: 'api-gateway' };
   const method = { type: 'string', value: '$workers.event.request.method' };
   const status = { type: 'number', value: '$workers.event.response.status' };
+  const authenticatedRoute = { key: '$workers.event.request.url', operation: 'regex', type: 'string',
+    value: '^https://api\\.tarkovtracker\\.org/(api/v2/|api/|v2/)?(progress|token)(/|[?]|$)' };
   async function counts(start) {
     const to = Date.now() - 2000;
     const from = Math.max(to - 5 * 60_000, Date.parse(start));
@@ -71,7 +73,9 @@ export function createTransport({ account, namespace, version }, token, { reques
       },
     });
     const result = await Promise.all([
-      aggregate('requests', [], [method, status]),
+      aggregate('requests', [authenticatedRoute], [method, status]),
+      aggregate('failures', [{ key: status.value, operation: 'gte', type: 'number', value: 500 },
+        { key: status.value, operation: 'lt', type: 'number', value: 600 }], []),
       aggregate('quota', [{ key: 'event', operation: 'eq', type: 'string', value: 'daily_quota_unavailable' }], []),
       aggregate('abuse', [{ key: 'event', operation: 'eq', type: 'string', value: 'abuse_gate_unavailable' }], []),
     ]);
@@ -83,9 +87,9 @@ export function createTransport({ account, namespace, version }, token, { reques
     return {
       reads: sum(byRequest, g => g[method.value] === 'GET' && [200, 304].includes(Number(g[status.value]))),
       writes: sum(byRequest, g => g[method.value] === 'POST' && Number(g[status.value]) === 200),
-      fiveHundreds: sum(byRequest, g => Number(g[status.value]) >= 500 && Number(g[status.value]) < 600),
-      quotaTimeouts: sum(result[1].calculations[0].aggregates, () => true),
-      abuseErrors: sum(result[2].calculations[0].aggregates, () => true),
+      fiveHundreds: sum(result[1].calculations[0].aggregates, () => true),
+      quotaTimeouts: sum(result[2].calculations[0].aggregates, () => true),
+      abuseErrors: sum(result[3].calculations[0].aggregates, () => true),
     };
   }
   async function verify(start) {

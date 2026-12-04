@@ -151,6 +151,14 @@ test('reconciles an active-to-expired transition only after an empty same-page d
   const reclaimed = fixture([{ ok: true, receipt: { ...fresh.receipt, candidates: 0, processed: 0, counts: {} } }]);
   Object.assign(reclaimed.io, { recoverExpired: true, findPendingReceipt: () => apply });
   assert.equal((await runWave({ ...seed(), pending }, reclaimed.io, 1)).deleted, 1);
+  const unchanged = { ...dry, candidates: 2, processed: 2, counts: { 'fixed:active': 2 } };
+  const oneExpired = { ...apply, candidates: 2, processed: 2, counts: { 'fixed:deleted': 1, 'fixed:active': 1 } };
+  const remaining = fixture([{ ok: true, receipt: { ...unchanged,
+    counts: { 'unknown:empty': 1, 'fixed:active': 1 } } }]);
+  Object.assign(remaining.io, { recoverExpired: true, findPendingReceipt: () => oneExpired });
+  const resumed = await runWave({ ...seed(), pending: { ...pending, dry: unchanged } }, remaining.io, 1);
+  assert.equal(resumed.deleted, 1);
+  assert.equal(resumed.cursor, 'next');
   for (const changed of [{ ...fresh.receipt, nextCursor: 'other' },
     { ...fresh.receipt, counts: { 'fixed:active': 1 } }]) {
     const probe = fixture([{ ok: true, receipt: changed }]);
