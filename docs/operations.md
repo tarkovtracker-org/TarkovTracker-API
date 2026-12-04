@@ -223,7 +223,10 @@ GitHub's run retry buttons are intentionally no-ops for cleanup. Use a new manua
 reviewed handoff for its new run number.
 
 Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
-before each apply, and checks API and Pages health before advancing. Slices pass only encrypted
+before each apply, and checks API and Pages health before advancing. A partial apply fails the
+canary. During later slices a verified partial receipt can be accounted for once at the same
+cursor, with a new successful dry run and fresh deployment checks before any further apply.
+Slices pass only encrypted
 checkpoints to their next job in the same run. The inspected total counts completed pages so
 partial inspections that are repeated at the same cursor are counted once. Confirmed partial
 deletions are included in the deleted total.

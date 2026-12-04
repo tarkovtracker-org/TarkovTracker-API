@@ -84,6 +84,7 @@ async function slice(initial) {
       recoveredCursor = state.cursor;
       await runWave(state, { ...io, findPendingReceipt: () => receipt, recoverExpired: expired,
         shouldStop: () => partial || io.shouldStop() }, 1);
+      if (initial && partial) throw new Error('The hosted canary reported a partial apply');
     }
     if (state.pages < before) throw new Error('Checkpoint moved backwards');
   }
