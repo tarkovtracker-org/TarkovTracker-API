@@ -39,6 +39,8 @@ async function slice(initial) {
   const payload = unseal(readFileSync(input, 'utf8').trim(), key, initial ? `initial:${runNumber}` : context);
   let state = validate(payload.state);
   if (state.pending) throw new Error('Review the pending intent before starting a new slice');
+  const canaryTarget = initial ? state.pages + 1 : Infinity;
+  if (initial) state = { ...state, limit: Math.min(25, state.limit), steady: 0 };
   let recent = payload.recent ?? [];
   const transport = createTransport(state, token);
   const budget = Date.now() + 4.5 * 60 * 60_000;
@@ -51,7 +53,8 @@ async function slice(initial) {
     recent = [...recent.slice(-3), entry];
     save(state);
   };
-  const io = { ...transport, save, record, now: () => new Date().toISOString(), shouldStop: () => Date.now() >= budget };
+  const io = { ...transport, save, record, now: () => new Date().toISOString(),
+    shouldStop: () => state.pages >= canaryTarget || Date.now() >= budget };
   await transport.verify(new Date(Date.now() - 3 * 60_000).toISOString());
   save(state);
   let recoveredCursor;
@@ -59,7 +62,7 @@ async function slice(initial) {
   while (!state.done && !io.shouldStop()) {
     const before = state.pages;
     try {
-      await runWave(state, io, 60);
+      await runWave(state, io, initial ? 1 : 60);
     } catch (error) {
       if (state.pending?.apply && verifiedRetryCursor !== state.cursor &&
           /^(The verification window did not contain ordinary API reads and writes|Verification transport failed at )/.test(error.message)) {
@@ -82,6 +85,7 @@ async function slice(initial) {
     }
     if (state.pages < before) throw new Error('Checkpoint moved backwards');
   }
+  if (initial && state.pages !== canaryTarget) throw new Error('The hosted canary did not reach a verified checkpoint');
   await transport.verify(new Date(Date.now() - 3 * 60_000).toISOString());
   const result = summary(state);
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`\n`);

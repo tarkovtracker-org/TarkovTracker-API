@@ -206,8 +206,9 @@ identifies `_cf_METADATA` as platform alarm metadata, not application state.
 
 ### One-time hosted continuation for issue #16
 
-The manually dispatched `Finish issue 16 limiter cleanup` workflow runs at most eight serial
-4½-hour slices. Use the protected `issue-16-maintenance` environment, restricted to `main`, with
+The manually dispatched `Finish issue 16 limiter cleanup` workflow runs a canary of at most 25
+objects, followed by at most seven serial 4½-hour slices. Use the protected
+`issue-16-maintenance` environment, restricted to `main`, with
 the approved account-scoped, expiring `CLOUDFLARE_API_TOKEN` and a fresh 32-byte random base64url
 `LIM_SWEEP_KEY`. Confirm the local operator has stopped with a verified checkpoint and no pending
 apply before sealing it with `node scripts/limiter-sweep/job.mjs seal-initial <input> <output>`.
