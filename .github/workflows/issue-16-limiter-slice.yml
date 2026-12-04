@@ -61,7 +61,7 @@ jobs:
           if [ "$SLICE" = 1 ]; then mode=initial; fi
           node scripts/limiter-sweep/job.mjs "$mode" "$RUNNER_TEMP/input.sealed" "$RUNNER_TEMP/checkpoint.sealed"
       - name: Save encrypted checkpoint
-        if: "!cancelled() && steps.sweep.outcome != 'skipped'"
+        if: always() && steps.sweep.outcome != '' && steps.sweep.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: limiter-slice-${{ inputs.slice }}

@@ -116,8 +116,24 @@ test('retains the old cursor when apply results exceed the reviewed dry run', as
   returned.receipt.processed = returned.receipt.candidates = 2;
   returned.receipt.counts['fixed:deleted'] = 2;
   const f = fixture([response('dry-run', 'next'), returned]);
+  f.io.save = (state) => f.writes.push(state);
   await assert.rejects(runWave(seed(), f.io, 1), /apply receipt did not match/);
   assert.equal(f.writes.at(-1).cursor, 'input');
+  assert.equal(f.writes.at(-1).pending.apply, null);
+});
+test('requires traffic after apply completion', async () => {
+  const f = fixture([response('dry-run', 'next'), response('apply', 'next')]);
+  const maintain = f.io.maintain;
+  let finishedApply = false;
+  f.io.maintain = (job) => {
+    const result = maintain(job);
+    if (job.mode === 'apply') finishedApply = true;
+    return result;
+  };
+  f.io.now = () => finishedApply ? 'after apply' : 'before apply';
+  f.io.verify = (at) => { assert.equal(at, 'after apply'); return { api: 200 }; };
+  const end = await runWave(seed(), f.io, 1);
+  assert.equal(end.cursor, 'next');
 });
 test('reconciles an active-to-expired transition only after an empty same-page dry run', async () => {
   const dry = response('dry-run', 'next', false).receipt;

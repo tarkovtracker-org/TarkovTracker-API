@@ -46,8 +46,10 @@ export function createTransport({ account, namespace, version }, token) {
     if (active?.length !== 1 || active[0].version_id !== version || active[0].percentage !== 100 ||
         !settings.bindings?.some(binding => binding.name === nsName && binding.namespace_id === namespace &&
           binding.class_name === 'ApiGatewayRateLimiter') ||
-        pagesBinding?.namespace_id !== namespace || pagesBinding.class_name !== 'ApiGatewayRateLimiter' ||
-        pagesBinding.service !== 'api-gateway' || pagesDeployment?.environment !== 'production' ||
+        pagesBinding?.namespace_id !== namespace ||
+        (pagesBinding.class_name !== undefined && pagesBinding.class_name !== 'ApiGatewayRateLimiter') ||
+        (pagesBinding.service !== undefined && pagesBinding.service !== 'api-gateway') ||
+        pagesDeployment?.environment !== 'production' ||
         pagesDeployment?.latest_stage?.status !== 'success' || !pagesDeployment.id) {
       throw new Error('The approved Worker or Pages deployment or binding changed');
     }
@@ -58,7 +60,9 @@ export function createTransport({ account, namespace, version }, token) {
   const status = { type: 'number', value: '$workers.event.response.status' };
   async function counts(start) {
     const to = Date.now() - 2000;
-    const from = Math.min(to - 5000, Math.max(to - 5 * 60_000, Date.parse(start)));
+    const from = Math.max(to - 5 * 60_000, Date.parse(start));
+    if (!Number.isFinite(from)) throw new Error('Invalid verification window');
+    if (to - from < 5000) return null;
     const aggregate = (suffix, extra, groupBys) => provider('/workers/observability/telemetry/query', {
       queryId: 'limiter16-operator-' + suffix, dry: true, view: 'calculations', ignoreSeries: true,
       timeframe: { from, to }, parameters: {
@@ -100,6 +104,10 @@ export function createTransport({ account, namespace, version }, token) {
     }
     for (let attempt = 0; attempt < 7; attempt++) {
       const result = await counts(start);
+      if (!result) {
+        await sleep(10000);
+        continue;
+      }
       if (result.fiveHundreds > 2 || result.quotaTimeouts > 2 || result.abuseErrors > 0) {
         throw new Error('Production telemetry showed elevated API or limiter failures');
       }
@@ -125,5 +133,5 @@ export function createTransport({ account, namespace, version }, token) {
     return { ok: result.status === 0 && receipt !== null, receipt, exit: result.status,
       timedOut: result.error?.code === 'ETIMEDOUT' };
   }
-return { maintain, verify, verifyIdentity };
+  return { maintain, verify, verifyIdentity };
 }

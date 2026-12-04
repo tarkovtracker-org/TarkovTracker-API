@@ -35,7 +35,7 @@ function checkedApply(job, partial = false) {
   }
 }
 async function reconcileExpired(state, io) {
-  const { dry, limit, version, at } = state.pending;
+  const { dry, limit, version } = state.pending;
   const apply = io.findPendingReceipt?.(state);
   const expected = { ...dry.counts };
   for (const type of ['fixed', 'sliding']) {
@@ -60,13 +60,13 @@ async function reconcileExpired(state, io) {
       fresh.receipt.processed !== dry.processed || fresh.receipt.counts['unknown:empty'] !== dry.processed) {
     throw new Error('The apply receipt did not match the reviewed page');
   }
-  return commitPage(state, dry, apply, at, io);
+  return commitPage(state, dry, apply, io.now(), io);
 }
 async function reconcilePartial(state, io) {
   const apply = io.findPendingReceipt?.(state);
   if (!apply) throw new Error('An apply outcome is uncertain. Review the current page before restarting.');
   checkedApply({ ...state.pending, apply }, true);
-  const health = await io.verify(state.pending.at);
+  const health = await io.verify(io.now());
   io.record({ event: 'reconciled-partial', page: state.pages + 1, dry: state.pending.dry, apply, health });
   const updated = { ...state, deleted: state.deleted + count(apply, 'deleted'), pending: null,
     pagesVersion: health.pagesVersion ?? state.pagesVersion, steady: 0 };
@@ -106,7 +106,7 @@ export async function runWave(state, io, maxPages) {
     if (state.pending.cursor !== state.cursor) throw new Error('Pending page does not match the checkpoint');
     if (state.pending.apply) {
       checkedApply(state.pending);
-      state = await commitPage(state, state.pending.dry, state.pending.apply, state.pending.at, io);
+      state = await commitPage(state, state.pending.dry, state.pending.apply, state.pending.completedAt, io);
     } else if (io.recoverExpired) {
       state = await reconcileExpired(state, io);
     } else {
@@ -117,10 +117,8 @@ export async function runWave(state, io, maxPages) {
     if (io.shouldStop()) break;
     await io.verifyIdentity();
     const input = state.cursor;
-    let at;
     let dry;
     for (let attempt = 0; attempt < sizes.length; attempt++) {
-      at = io.now();
       const result = await io.maintain({ mode: 'dry-run', cursor: input, limit: state.limit });
       io.record({ event: 'dry-run', page: state.pages + 1, cursor: input, limit: state.limit, result });
       if (result.ok && valid(result.receipt, 'dry-run', state.limit, state.version)) {
@@ -139,22 +137,22 @@ export async function runWave(state, io, maxPages) {
     }
     state = { ...state, recentCursors: [...state.recentCursors.slice(-7), input].filter(Boolean) };
     if (!count(dry, 'eligible')) {
-      state = await commitPage(state, dry, null, at, io);
+      state = await commitPage(state, dry, null, io.now(), io);
       continue;
     }
     if (io.shouldStop()) break;
     await io.verifyIdentity();
-    at = io.now();
+    const at = io.now();
     const pending = { cursor: input, version: state.version, limit: state.limit, at, dry, apply: null };
     io.save({ ...state, pending });
     const result = await io.maintain({ mode: 'apply', cursor: input, limit: state.limit });
     io.record({ event: 'apply', page: state.pages + 1, cursor: input, limit: state.limit, result });
     if (!result.ok) throw new Error('Apply exited unsuccessfully. Its outcome requires review.');
-    pending.apply = result.receipt;
-    checkedApply(pending);
-    state = { ...state, pending };
+    const completed = { ...pending, apply: result.receipt, completedAt: io.now() };
+    checkedApply(completed);
+    state = { ...state, pending: completed };
     io.save(state);
-    state = await commitPage(state, dry, pending.apply, at, io);
+    state = await commitPage(state, dry, completed.apply, completed.completedAt, io);
   }
   return state;
 }
