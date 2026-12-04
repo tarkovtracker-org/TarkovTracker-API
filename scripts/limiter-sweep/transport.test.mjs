@@ -29,6 +29,7 @@ function providerFixture({ boundNamespace = state.namespace, abuseErrors = 0, pa
         assert.equal(route.operation, 'regex');
         const pattern = new RegExp(route.value);
         assert.ok(pattern.test('https://api.tarkovtracker.org/api/v2/progress'));
+        assert.ok(pattern.test('https://api.tarkovtracker.org/team/progress'));
         assert.ok(!pattern.test('https://api.tarkovtracker.org/health'));
       }
       const row = (verb) => ({ group: [{ key: method, value: verb }, { key: status, value: 200 }], value: 1 });

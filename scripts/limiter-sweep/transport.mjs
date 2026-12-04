@@ -59,7 +59,7 @@ export function createTransport({ account, namespace, version }, token, { reques
   const method = { type: 'string', value: '$workers.event.request.method' };
   const status = { type: 'number', value: '$workers.event.response.status' };
   const authenticatedRoute = { key: '$workers.event.request.url', operation: 'regex', type: 'string',
-    value: '^https://api\\.tarkovtracker\\.org/(api/v2/|api/|v2/)?(progress|token)(/|[?]|$)' };
+    value: '^https://api\\.tarkovtracker\\.org/(api/v2/|api/|v2/)?(progress|token|team/progress)(/|[?]|$)' };
   async function counts(start) {
     const to = Date.now() - 2000;
     const from = Math.max(to - 5 * 60_000, Date.parse(start));

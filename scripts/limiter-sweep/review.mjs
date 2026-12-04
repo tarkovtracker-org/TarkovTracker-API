@@ -24,8 +24,12 @@ export async function recoverRecorded({ state, recent = [] }, token, createTrans
     throw new Error('Expected a recorded apply and readback credential');
   }
   const transport = createTransport(state, token);
-  const io = { verify: transport.verify, shouldStop: () => true, record: () => {}, save: () => {},
-    now: () => new Date().toISOString() };
+  const io = { verify: transport.verify, verifyIdentity: transport.verifyIdentity,
+    shouldStop: () => true, record: () => {}, save: () => {}, now: () => new Date().toISOString(),
+    maintain: (job) => {
+      if (job.mode !== 'dry-run') throw new Error('Recorded recovery only permits a dry run');
+      return transport.maintain(job);
+    } };
   if (pending.apply) return runWave(state, io, 1);
   const index = recent.findLastIndex(entry => entry.event === 'apply' && entry.cursor === state.cursor &&
     entry.page === state.pages + 1 && entry.limit === pending.limit);
@@ -39,11 +43,7 @@ export async function recoverRecorded({ state, recent = [] }, token, createTrans
   const apply = { ...receipt, cleanupFailed: false };
   if (apply.counts?.error > 0) return runWave(state, { ...io, findPendingReceipt: () => apply }, 1);
   if (count(apply, 'deleted') > count(pending.dry, 'eligible')) {
-    return runWave(state, { ...io, findPendingReceipt: () => apply, recoverExpired: true,
-      verifyIdentity: transport.verifyIdentity, maintain: (job) => {
-        if (job.mode !== 'dry-run') throw new Error('Recorded recovery only permits a dry run');
-        return transport.maintain(job);
-      } }, 1);
+    return runWave(state, { ...io, findPendingReceipt: () => apply, recoverExpired: true }, 1);
   }
   return runWave({ ...state, pending: { ...pending, apply, completedAt: io.now() } }, io, 1);
 }

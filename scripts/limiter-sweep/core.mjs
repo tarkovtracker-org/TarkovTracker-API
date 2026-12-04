@@ -29,12 +29,13 @@ function valid(receipt, mode, limit, version, partial = false) {
       (state !== 'eligible' || (mode === 'dry-run' && type !== 'unknown'));
   }) && entries.reduce((sum, [, value]) => sum + value, 0) === receipt.processed + errors;
 }
-function checkedApply(job, partial = false) {
+function checkedApply(job, partial = false, expiredActive = false) {
   const { dry, apply, limit, version } = job;
   if (!valid(dry, 'dry-run', limit, version) || !valid(apply, 'apply', limit, version, partial) ||
       apply.listed !== dry.listed || apply.candidates !== dry.candidates || apply.nextCursor !== dry.nextCursor ||
       ['fixed', 'sliding'].some(type =>
-        (apply.counts[type + ':deleted'] ?? 0) > (dry.counts[type + ':eligible'] ?? 0))) {
+        (apply.counts[type + ':deleted'] ?? 0) > (dry.counts[type + ':eligible'] ?? 0) +
+          (expiredActive ? dry.counts[type + ':active'] ?? 0 : 0))) {
     throw new Error('The apply receipt did not match the reviewed page');
   }
 }
@@ -76,7 +77,19 @@ async function reconcileExpired(state, io) {
 async function reconcilePartial(state, io) {
   const apply = io.findPendingReceipt?.(state);
   if (!apply) throw new Error('An apply outcome is uncertain. Review the current page before restarting.');
-  checkedApply({ ...state.pending, apply }, true);
+  const { dry, limit, version } = state.pending;
+  const expiry = ['fixed', 'sliding'].some(type => (apply.counts?.[type + ':deleted'] ?? 0) >
+    (dry.counts[type + ':eligible'] ?? 0));
+  checkedApply({ ...state.pending, apply }, true, expiry);
+  if (expiry) {
+    await io.verifyIdentity();
+    const result = await io.maintain({ mode: 'dry-run', cursor: state.cursor, limit });
+    io.record({ event: 'reconcile-expired-dry-run', page: state.pages + 1, cursor: state.cursor, limit, result });
+    if (!result.ok || !valid(result.receipt, 'dry-run', limit, version) ||
+        result.receipt.listed !== dry.listed || result.receipt.nextCursor !== dry.nextCursor) {
+      throw new Error('The apply receipt did not match the reviewed page');
+    }
+  }
   const health = await io.verify(io.now());
   io.record({ event: 'reconciled-partial', page: state.pages + 1, dry: state.pending.dry, apply, health });
   const updated = { ...state, deleted: state.deleted + count(apply, 'deleted'), pending: null,

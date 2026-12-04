@@ -93,6 +93,20 @@ test('keeps the original intent when a partial receipt has inconsistent identity
     assert.deepEqual(f.writes, []);
   }
 });
+test('reviews the same page before accounting for a partial receipt with additional expiries', async () => {
+  const dry = { ...response('dry-run', 'next').receipt, candidates: 3, processed: 3,
+    counts: { 'fixed:eligible': 1, 'fixed:active': 2 } };
+  const partial = { ...dry, mode: 'apply', processed: 2, counts: { 'fixed:deleted': 2, error: 1 } };
+  const pending = { cursor: 'input', limit: 25, version: 'version', dry, apply: null, at: 'time' };
+  const f = fixture([response('dry-run', 'next', false)]);
+  f.io.findPendingReceipt = () => partial;
+  f.io.shouldStop = () => true;
+  const end = await runWave({ ...seed(), pending }, f.io, 1);
+  assert.equal(end.cursor, 'input');
+  assert.equal(end.deleted, 2);
+  assert.equal(end.pending, null);
+  assert.deepEqual(f.calls, ['identity', 'dry-run/25/input', 'reconcile-expired-dry-run', 'verify', 'reconciled-partial', 'save']);
+});
 test('never applies after deployment readback fails or cursor does not advance', async () => {
   const f = fixture([response('dry-run', 'next')]);
   let checks = 0;
