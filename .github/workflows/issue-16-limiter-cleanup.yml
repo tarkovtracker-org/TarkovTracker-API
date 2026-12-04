@@ -161,4 +161,4 @@ jobs:
             exit 1
           fi
           gh issue close 16 --repo "$GITHUB_REPOSITORY" --reason completed --comment \
-            "The production limiter sweep reached its terminal cursor. The final batch passed API and Pages health checks. Aggregate results and the encrypted checkpoint are in [the verified workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            "The production limiter sweep reached its terminal cursor. The final batch passed API and Pages health checks. Aggregate results are in [the verified workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."

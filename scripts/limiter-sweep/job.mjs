@@ -2,8 +2,9 @@ import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs
 import { isDeepStrictEqual } from 'node:util';
 import { count, runWave } from './core.mjs';
 import { createTransport } from './transport.mjs';
+import { reviewPage } from './review.mjs';
 import { seal, unseal } from './seal.mjs';
-const { CLOUDFLARE_API_TOKEN: token, LIM_SWEEP_KEY: key, GITHUB_RUN_ID: runId } = process.env;
+const { CLOUDFLARE_API_TOKEN: token, LIM_SWEEP_KEY: key, GITHUB_RUN_ID: runId, GITHUB_RUN_NUMBER: runNumber } = process.env;
 delete process.env.LIM_SWEEP_KEY;
 const [, , command, input, output, priorRunId] = process.argv;
 function write(path, content) {
@@ -30,25 +31,12 @@ function priorCheckpoint(run) {
   if (!/^[0-9]+$/.test(run ?? '')) throw new Error('Expected the original workflow run ID');
   return validate(unseal(readFileSync(input, 'utf8').trim(), key, `run:${run}`).state);
 }
-function reviewPending(run) {
-  const state = priorCheckpoint(run);
-  if (!token || !state.pending || state.pending.cursor !== state.cursor ||
-      state.pending.version !== state.version) throw new Error('Expected a matching pending apply and readback credential');
-  const { dry, limit } = state.pending;
-  const result = createTransport(state, token).maintain({ mode: 'dry-run', cursor: state.cursor, limit });
-  if (!result.ok || result.receipt.version !== state.version || result.receipt.mode !== 'dry-run') {
-    throw new Error('The pending cursor did not return a successful dry-run receipt');
-  }
-  const { nextCursor, listed, candidates, processed, counts } = result.receipt;
-  console.log(JSON.stringify({ batch: state.pages + 1, version: state.version, listed, candidates, processed,
-    matchesReviewedPage: listed === dry.listed && nextCursor === dry.nextCursor, counts }));
-}
 async function slice(initial) {
   if (!token || !/^[0-9]+$/.test(runId ?? '') || !process.env.GITHUB_STEP_SUMMARY) {
     throw new Error('Missing hosted sweep settings');
   }
   const context = `run:${runId}`;
-  const payload = unseal(readFileSync(input, 'utf8').trim(), key, initial ? 'initial' : context);
+  const payload = unseal(readFileSync(input, 'utf8').trim(), key, initial ? `initial:${runNumber}` : context);
   let state = validate(payload.state);
   if (state.pending) throw new Error('Review the pending intent before starting a new slice');
   let recent = payload.recent ?? [];
@@ -103,11 +91,11 @@ try {
   if (command === 'seal-initial' || command === 'reseal') {
     const state = command === 'seal-initial' ? validate(JSON.parse(readFileSync(input, 'utf8'))) : priorCheckpoint(priorRunId);
     if (state.pending || state.done) throw new Error('The initial checkpoint must be clean and incomplete');
-    write(output, seal({ state }, key, 'initial'));
+    write(output, seal({ state }, key, `initial:${runNumber}`));
   } else if (command === 'initial' || command === 'continue') {
     await slice(command === 'initial');
-  } else if (command === 'review-pending') {
-    reviewPending(output);
+  } else if (command === 'review-pending' || command === 'review-checkpoint') {
+    console.log(JSON.stringify(reviewPage(priorCheckpoint(output), token, createTransport, command === 'review-pending')));
   } else {
     throw new Error('Invalid sweep command');
   }

@@ -148,6 +148,9 @@ test('reconciles an active-to-expired transition only after an empty same-page d
   assert.equal(end.deleted, 1);
   assert.deepEqual(f.calls, ['identity', 'dry-run/25/input', 'reconcile-expired-dry-run',
     'verify', 'verified', 'save']);
+  const reclaimed = fixture([{ ok: true, receipt: { ...fresh.receipt, candidates: 0, processed: 0, counts: {} } }]);
+  Object.assign(reclaimed.io, { recoverExpired: true, findPendingReceipt: () => apply });
+  assert.equal((await runWave({ ...seed(), pending }, reclaimed.io, 1)).deleted, 1);
   for (const changed of [{ ...fresh.receipt, nextCursor: 'other' },
     { ...fresh.receipt, counts: { 'fixed:active': 1 } }]) {
     const probe = fixture([{ ok: true, receipt: changed }]);

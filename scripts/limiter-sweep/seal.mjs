@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 const MAX_ENVELOPE = 1_000_000;
 function parameters(encodedKey, context) {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(encodedKey ?? '') || !/^(initial|run:[0-9]+)$/.test(context)) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(encodedKey ?? '') || !/^(initial|run):[1-9][0-9]*$/.test(context)) {
     throw new Error('Invalid checkpoint encryption settings');
   }
   return [Buffer.from(encodedKey, 'base64url'), Buffer.from(`tarkovtracker-limiter-sweep:v1:${context}`)];
@@ -11,7 +11,9 @@ export function seal(value, encodedKey, context) {
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, nonce).setAAD(aad);
   const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
-  return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]).toString('base64url');
+  const envelope = Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]).toString('base64url');
+  if (envelope.length > MAX_ENVELOPE) throw new Error('Checkpoint envelope exceeds its limit');
+  return envelope;
 }
 export function unseal(envelope, encodedKey, context) {
   const [key, aad] = parameters(encodedKey, context);

@@ -10,9 +10,15 @@ test('protects the cursor and rejects checkpoints copied from other workflow run
   assert.deepEqual(unseal(sealed, key, 'run:123'), state);
   assert.notEqual(seal(state, key, 'run:123'), sealed);
   assert.throws(() => unseal(sealed, key, 'run:124'));
-  assert.throws(() => unseal(sealed, key, 'initial'));
+  assert.throws(() => unseal(sealed, key, 'initial:1'));
+  const handoff = seal(state, key, 'initial:1');
+  assert.deepEqual(unseal(handoff, key, 'initial:1'), state);
+  assert.throws(() => unseal(handoff, key, 'initial:2'));
   assert.throws(() => unseal(sealed, randomBytes(32).toString('base64url'), 'run:123'));
-  const modified = Buffer.from(sealed, 'base64url');
-  modified[30] ^= 1;
-  assert.throws(() => unseal(modified.toString('base64url'), key, 'run:123'));
+  for (const index of [0, 12, 30]) {
+    const modified = Buffer.from(sealed, 'base64url');
+    modified[index] ^= 1;
+    assert.throws(() => unseal(modified.toString('base64url'), key, 'run:123'));
+  }
+  assert.throws(() => seal('a'.repeat(1_000_000), key, 'run:123'), /exceeds/);
 });

@@ -2,11 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 const repo = resolve(import.meta.dirname, '../..');
-export function createTransport({ account, namespace, version }, token) {
+export function createTransport({ account, namespace, version }, token, { request = fetch, execute = spawnSync, wait = sleep } = {}) {
   async function readResponse(url, settings, label, timeout, retryStatus = false) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await fetch(url, {
+        const response = await request(url, {
           ...settings, redirect: 'error', signal: AbortSignal.timeout(timeout),
         });
         if (!retryStatus || attempt === 2 || (response.status !== 429 && response.status < 500)) {
@@ -20,7 +20,7 @@ export function createTransport({ account, namespace, version }, token) {
             (/^[A-Za-z0-9_]+$/.test(String(code)) ? code : 'unknown') + ')');
         }
       }
-      await sleep(1000 * (attempt + 1));
+      await wait(1000 * (attempt + 1));
     }
   }
   async function provider(path, body) {
@@ -105,7 +105,7 @@ export function createTransport({ account, namespace, version }, token) {
     for (let attempt = 0; attempt < 7; attempt++) {
       const result = await counts(start);
       if (!result) {
-        await sleep(10000);
+        await wait(10000);
         continue;
       }
       if (result.fiveHundreds > 2 || result.quotaTimeouts > 2 || result.abuseErrors > 0) {
@@ -114,7 +114,7 @@ export function createTransport({ account, namespace, version }, token) {
       if (result.reads > 0 && result.writes > 0) {
         return { ...result, api: api.status, pages: site.status, profile: profile.status, pagesVersion: verifiedPagesVersion };
       }
-      await sleep(10000);
+      await wait(10000);
     }
     throw new Error('The verification window did not contain ordinary API reads and writes');
   }
@@ -123,7 +123,7 @@ export function createTransport({ account, namespace, version }, token) {
       '--version', version, '--limit', String(limit)];
     if (cursor !== null) args.push('--cursor', cursor);
     if (mode === 'apply') args.push('--apply');
-    const result = spawnSync(process.execPath, args, {
+    const result = execute(process.execPath, args, {
       cwd: repo, timeout: 180_000, encoding: 'utf8', windowsHide: true, maxBuffer: 64_000,
       env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token,
         WRANGLER_SEND_METRICS: 'false' },

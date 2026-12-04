@@ -57,7 +57,8 @@ async function reconcileExpired(state, io) {
   io.record({ event: 'reconcile-expired-dry-run', page: state.pages + 1, cursor: state.cursor, limit, result: fresh });
   if (!fresh.ok || !valid(fresh.receipt, 'dry-run', limit, version) ||
       fresh.receipt.listed !== dry.listed || fresh.receipt.nextCursor !== dry.nextCursor ||
-      fresh.receipt.processed !== dry.processed || fresh.receipt.counts['unknown:empty'] !== dry.processed) {
+      fresh.receipt.processed > dry.processed || dry.processed - fresh.receipt.processed > count(apply, 'deleted') ||
+      (fresh.receipt.counts['unknown:empty'] ?? 0) !== fresh.receipt.processed) {
     throw new Error('The apply receipt did not match the reviewed page');
   }
   return commitPage(state, dry, apply, io.now(), io);

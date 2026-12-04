@@ -211,7 +211,11 @@ The manually dispatched `Finish issue 16 limiter cleanup` workflow runs at most 
 the approved account-scoped, expiring `CLOUDFLARE_API_TOKEN` and a fresh 32-byte random base64url
 `LIM_SWEEP_KEY`. Confirm the local operator has stopped with a verified checkpoint and no pending
 apply before sealing it with `node scripts/limiter-sweep/job.mjs seal-initial <input> <output>`.
-Pass the sealed file contents as the dispatch input. Keep the key in the environment secret.
+Generate the key once, install it as the environment secret, and provide it through `LIM_SWEEP_KEY`
+only to the local sealing process. Keep any retained recovery copy encrypted and remove it when
+finished. Set `GITHUB_RUN_NUMBER` for that process to the next dispatch number for this workflow.
+Pass the sealed file contents as the dispatch input. A handoff prepared for an earlier run number
+cannot be consumed by a later queued run.
 
 Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
 before each apply, and checks API and Pages health before advancing. Slices pass only encrypted
@@ -225,8 +229,11 @@ page. If its apply remains pending, use `node scripts/limiter-sweep/job.mjs revi
 This dry-runs the same input cursor. Review that evidence before authorizing another apply. A
 clean, incomplete checkpoint can be prepared for a new dispatch with `node
 scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
-key. If a forcibly terminated runner has no final artifact, establish its last attempted cursor
-before continuing.
+key and the next run number. If a forcibly terminated runner has no final artifact, use the last
+available verified slice artifact as the earliest possible input cursor. Run `node
+scripts/limiter-sweep/job.mjs review-checkpoint <checkpoint.sealed> <prior-run-id>` against that
+cursor and review the potentially replayed range before continuing. Preserve the uncertainty about
+deletions for which the interrupted runner supplied no receipt.
 
 A terminal cursor verified by a successful slice allows the workflow to close #16. Revoke the
 Cloudflare token and remove both environment secrets once the run and its receipts are reviewed.

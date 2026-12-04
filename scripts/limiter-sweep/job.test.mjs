@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { seal, unseal } from './seal.mjs';
+import { reviewPage } from './review.mjs';
 test('reseals clean checkpoints for a new dispatch and rejects pending or foreign checkpoints', () => {
   const dir = mkdtempSync(join(tmpdir(), 'limiter-reseal-test-'));
   const input = join(dir, 'input.sealed');
@@ -16,14 +17,14 @@ test('reseals clean checkpoints for a new dispatch and rejects pending or foreig
     limit: 10, cursor: 'opaque', pending: null, done: false, recentCursors: [] };
   function run(id) {
     return spawnSync(process.execPath, [join(import.meta.dirname, 'job.mjs'), 'reseal', input, output, id], {
-      env: { ...process.env, LIM_SWEEP_KEY: key }, encoding: 'utf8',
+      env: { ...process.env, LIM_SWEEP_KEY: key, GITHUB_RUN_NUMBER: '8' }, encoding: 'utf8',
     });
   }
   try {
     writeFileSync(input, seal({ state }, key, 'run:123'));
     assert.equal(run('124').status, 1);
     assert.equal(run('123').status, 0);
-    assert.deepEqual(unseal(readFileSync(output, 'utf8'), key, 'initial').state, state);
+    assert.deepEqual(unseal(readFileSync(output, 'utf8'), key, 'initial:8').state, state);
     writeFileSync(input, seal({ state: { ...state, pending: { apply: null } } }, key, 'run:123'));
     assert.equal(run('123').status, 1);
   } finally {
@@ -31,4 +32,21 @@ test('reseals clean checkpoints for a new dispatch and rejects pending or foreig
     rmSync(output, { force: true });
     rmdirSync(dir);
   }
+});
+test('reviews only the exact saved cursor and rejects apply receipts', () => {
+  const dry = { version: 'version', mode: 'dry-run', listed: 10, candidates: 1, processed: 1, nextCursor: 'next',
+    counts: { 'fixed:eligible': 1 } };
+  const state = { version: 'version', cursor: 'opaque', pages: 4, limit: 100,
+    pending: { cursor: 'opaque', version: 'version', limit: 10, dry } };
+  const transport = (receipt) => () => ({ maintain: (input) => {
+    assert.deepEqual(input, { mode: 'dry-run', cursor: 'opaque', limit: 10 });
+    return { ok: true, receipt };
+  } });
+  assert.equal(reviewPage(state, 'token', transport(dry), true).matchesReviewedPage, true);
+  const changed = { ...dry, candidates: 0, processed: 0, counts: {} };
+  assert.equal(reviewPage(state, 'token', transport(changed), true).matchesReviewedPage, false);
+  assert.throws(() => reviewPage(state, 'token', transport({ ...dry, mode: 'apply' }), true), /dry-run receipt/);
+  assert.throws(() => reviewPage(state, null, transport(dry), true), /readback credential/);
+  assert.throws(() => reviewPage({ ...state, pending: null }, 'token', transport(dry), true), /reviewed cursor/);
+  assert.throws(() => reviewPage({ ...state, cursor: 'other' }, 'token', transport(dry), true), /reviewed cursor/);
 });
