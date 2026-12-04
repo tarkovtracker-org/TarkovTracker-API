@@ -6,6 +6,7 @@ test('protects the cursor and rejects checkpoints copied from other workflow run
   const key = randomBytes(32).toString('base64url');
   const state = { cursor: 'private-position', deleted: 23 };
   const sealed = seal(state, key, 'run:123');
+  assert.equal(Buffer.from(sealed, 'base64url').includes(Buffer.from(state.cursor)), false);
   assert.deepEqual(unseal(sealed, key, 'run:123'), state);
   assert.notEqual(seal(state, key, 'run:123'), sealed);
   assert.throws(() => unseal(sealed, key, 'run:124'));

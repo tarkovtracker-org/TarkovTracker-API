@@ -28,7 +28,7 @@ function valid(receipt, mode, limit, version, partial = false) {
 function checkedApply(job, partial = false) {
   const { dry, apply, limit, version } = job;
   if (!valid(dry, 'dry-run', limit, version) || !valid(apply, 'apply', limit, version, partial) ||
-      apply.listed !== dry.listed || apply.nextCursor !== dry.nextCursor ||
+      apply.listed !== dry.listed || apply.candidates !== dry.candidates || apply.nextCursor !== dry.nextCursor ||
       ['fixed', 'sliding'].some(type =>
         (apply.counts[type + ':deleted'] ?? 0) > (dry.counts[type + ':eligible'] ?? 0))) {
     throw new Error('The apply receipt did not match the reviewed page');

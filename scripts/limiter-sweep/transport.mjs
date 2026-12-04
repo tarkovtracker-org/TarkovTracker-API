@@ -129,9 +129,12 @@ export function createTransport({ account, namespace, version }, token) {
         WRANGLER_SEND_METRICS: 'false' },
     });
     let receipt = null;
-    try { if (result.stdout?.trim()) receipt = JSON.parse(result.stdout); } catch {}
+    let malformedReceipt = false;
+    try { if (result.stdout?.trim()) receipt = JSON.parse(result.stdout); } catch { malformedReceipt = true; }
     return { ok: result.status === 0 && receipt !== null, receipt, exit: result.status,
-      timedOut: result.error?.code === 'ETIMEDOUT' };
+      timedOut: result.error?.code === 'ETIMEDOUT', signal: result.signal,
+      spawnError: /^[A-Z0-9_]+$/.test(result.error?.code ?? '') ? result.error.code : null,
+      stderrReported: Boolean(result.stderr?.trim()), malformedReceipt };
   }
   return { maintain, verify, verifyIdentity };
 }

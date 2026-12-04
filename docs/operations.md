@@ -215,10 +215,21 @@ Pass the sealed file contents as the dispatch input. Keep the key in the environ
 
 Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
 before each apply, and checks API and Pages health before advancing. Slices pass only encrypted
-checkpoints to their next job in the same run. A failed or canceled slice stops the chain. Verify
-its receipts and the last attempted cursor before any new dispatch. A terminal cursor verified by
-a successful slice allows the workflow to close #16. Revoke the Cloudflare token and remove both
-environment secrets once the run and its receipts have been reviewed.
+checkpoints to their next job in the same run. The inspected total counts completed pages so
+partial inspections that are repeated at the same cursor are counted once. Confirmed partial
+deletions are included in the deleted total.
+
+A failed or canceled slice stops the chain. Check the encrypted receipts for the last attempted
+page. If its apply remains pending, use `node scripts/limiter-sweep/job.mjs review-pending
+<checkpoint.sealed> <prior-run-id>` with the original key and a temporary Cloudflare credential.
+This dry-runs the same input cursor. Review that evidence before authorizing another apply. A
+clean, incomplete checkpoint can be prepared for a new dispatch with `node
+scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
+key. If a forcibly terminated runner has no final artifact, establish its last attempted cursor
+before continuing.
+
+A terminal cursor verified by a successful slice allows the workflow to close #16. Revoke the
+Cloudflare token and remove both environment secrets once the run and its receipts are reviewed.
 
 ## Conditional solo progress rollout
 

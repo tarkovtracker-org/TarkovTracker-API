@@ -165,6 +165,17 @@ test('never advances when the apply receipt reports a different version', async 
   assert.equal(f.writes.at(-1).pending.apply, null);
   assert.ok(!f.calls.includes('verify'));
 });
+test('stops when the apply listed the same page but saw a different candidate count', async () => {
+  const dry = response('dry-run', 'next');
+  const apply = response('apply', 'next');
+  apply.receipt.candidates++;
+  apply.receipt.processed++;
+  apply.receipt.counts['unknown:empty'] = 1;
+  const f = fixture([dry, apply]);
+  await assert.rejects(runWave(seed(), f.io, 1), /apply receipt did not match/);
+  assert.equal(f.writes.at(-1).cursor, 'input');
+  assert.equal(f.writes.at(-1).pending.apply, null);
+});
 test('records the healthy Pages deployment observed after a batch', async () => {
   const f = fixture([response('dry-run', 'next', false)]);
   f.io.verify = () => ({ pagesVersion: 'new-pages' });
