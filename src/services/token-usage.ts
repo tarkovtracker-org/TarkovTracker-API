@@ -1,5 +1,6 @@
 import { logger } from '../utils/logger';
 import type { Env } from '../types';
+import { discardSupabaseBody, fetchSupabase, type SupabasePath } from './supabase';
 const REQUEST_TIMEOUT_MS = 3000;
 const ERROR_BODY_MAX_BYTES = 1024;
 type Outcome = {
@@ -28,7 +29,7 @@ async function readErrorCode(response: Response): Promise<unknown> {
   try {
     return parseErrorCode(await readBoundedBody(reader));
   } finally {
-    await reader.cancel();
+    await reader.cancel().catch(() => {});
   }
 }
 async function readBoundedBody(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
@@ -54,7 +55,7 @@ async function classifyResponse(response: Response, increment: boolean): Promise
     const code = await readErrorCode(response);
     return { outcome: missingRpcOutcome(code), status: 404 };
   }
-  await response.body?.cancel();
+  await discardSupabaseBody(response);
   return { outcome: response.ok ? 'ok' : classifyStatus(response.status), status: response.status };
 }
 function missingRpcOutcome(code: unknown): Outcome['outcome'] {
@@ -62,14 +63,15 @@ function missingRpcOutcome(code: unknown): Outcome['outcome'] {
   return typeof code === 'string' ? 'http_error' : 'malformed';
 }
 async function requestOutcome(
-  url: string,
+  env: Env,
+  path: SupabasePath,
   init: RequestInit,
   increment: boolean
 ): Promise<Outcome> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetchSupabase(env, path, { ...init, signal: controller.signal });
     return await classifyResponse(response, increment);
   } catch {
     return { outcome: controller.signal.aborted ? 'timeout' : 'network_error' };
@@ -80,13 +82,12 @@ async function requestOutcome(
 /** Best effort, one increment attempt. An ambiguous write is never retried. */
 export async function updateTokenUsage(env: Env, tokenId: string): Promise<void> {
   const headers = {
-    Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-    apikey: env.SUPABASE_SERVICE_ROLE_KEY,
     'Content-Type': 'application/json',
     Prefer: 'return=minimal',
   };
   const result = await requestOutcome(
-    `${env.SUPABASE_URL}/rest/v1/rpc/increment_token_usage`,
+    env,
+    `/rest/v1/rpc/increment_token_usage`,
     {
       method: 'POST',
       headers,
@@ -99,7 +100,8 @@ export async function updateTokenUsage(env: Env, tokenId: string): Promise<void>
   if (result.outcome !== 'missing_rpc') return;
   // Compatibility only: this does not recover the lost lifetime increment.
   const fallback = await requestOutcome(
-    `${env.SUPABASE_URL}/rest/v1/api_tokens?token_id=eq.${tokenId}`,
+    env,
+    `/rest/v1/api_tokens?token_id=eq.${tokenId}`,
     {
       method: 'PATCH',
       headers,

@@ -4,6 +4,7 @@ import { authenticateAndRateLimit, type QuotaDecision } from './authentication';
 import { recordRequestActivity, type ActivityEndpoint } from './services/request-activity';
 import {
   handleGetProgress,
+  handleRevisionedGetProgress,
   handleUpdateLevel,
   handleUpdateObjective,
   handleUpdateTask,
@@ -228,11 +229,15 @@ async function routeProgress(context: RouteContext): Promise<Response | null> {
   if (context.apiPath !== '/progress' || context.request.method !== 'GET') return null;
   const auth = await authorize(context, 'GP', 'progress-read', 'GET /progress');
   if (auth instanceof Response) return auth;
-  const progress = await handleGetProgress(
-    context.env,
-    auth.validation.token,
-    auth.validation.token.game_mode
-  );
+  const token = auth.validation.token;
+  const progress =
+    context.env.PROGRESS_READ_REVISION_ENABLED === 'true'
+      ? await handleRevisionedGetProgress(
+          context.env,
+          token,
+          context.request.headers.get('If-None-Match')
+        )
+      : await handleGetProgress(context.env, token, token.game_mode);
   return conditionalReadResponse(
     context.request,
     progress,
@@ -258,13 +263,23 @@ async function routeTeamProgress(context: RouteContext): Promise<Response | null
     auth.rlHeaders
   );
 }
+function parseLevel(raw: string): number | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (/\D/.test(decoded)) return null;
+    const level = Number(decoded);
+    return level >= 1 && level <= 79 ? level : null;
+  } catch {
+    return null;
+  }
+}
 async function routeLevel(context: RouteContext): Promise<Response | null> {
-  const match = context.apiPath.match(/^\/progress\/level\/(\d+)$/);
+  const match = context.apiPath.match(/^\/progress\/level\/([^/]+)$/);
   if (!match || context.request.method !== 'POST') return null;
   const auth = await authorize(context, 'WP', 'progress-write', 'POST /progress/level/{level}');
   if (auth instanceof Response) return auth;
-  const level = parseInt(match[1], 10);
-  if (isNaN(level) || level < 1 || level > 79) {
+  const level = parseLevel(match[1]);
+  if (level === null) {
     return errorResponse(
       'Invalid level value (must be 1-79)',
       400,
@@ -441,7 +456,8 @@ export async function handleGatewayRequest(
       context.activity,
       result.status,
       inboundUserAgent,
-      rawToken
+      rawToken,
+      reqOrigin
     );
     if (ctx) ctx.waitUntil(activity);
     else await activity;
@@ -460,6 +476,6 @@ async function dispatchAuthenticated(context: RouteContext): Promise<Response> {
       return errorResponse(error.message, 503, origin, reqOrigin, context.rlHeaders);
     }
     console.error('API error:', error);
-    return errorResponse('Internal server error', 500, origin, reqOrigin);
+    return errorResponse('Internal server error', 500, origin, reqOrigin, context.rlHeaders);
   }
 }

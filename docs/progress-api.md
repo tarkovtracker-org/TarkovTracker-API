@@ -108,8 +108,10 @@ sequenceDiagram
    not used as a last-good fallback.
 6. **Transform.** `src/utils/transform.ts` converts the JSONB objects into the
    public array format, applies invalidation (`@tarkovtracker/progress-contracts/progressInvalidation`, the same
-   algorithm the app uses) and game-edition hideout auto-completes. Stored trader standing is
-   returned as `tradersProgress` with the app's level 1 / reputation 0 defaults for unusable values.
+   algorithm the app uses) and game-edition hideout auto-completes. Progress reads omit malformed
+   containers and entries in task, objective, hideout module and hideout part maps. `tradersProgress`
+   includes a row for each usable saved trader entry and defaults unusable values in those rows to
+   level 1 or reputation 0. Traders without a saved entry are omitted.
    Browser and Worker catalogs compile completion-triggered failure edges through
    `@tarkovtracker/progress-contracts/taskFailureEdges`. The existing internal `alternatives` projection remains
    compatible with repair/action consumers; it is derived from `failConditions`, not upstream
@@ -204,6 +206,12 @@ sequenceDiagram
   combined. Entries are scoped by database, user, mode, and season. Every request still goes through
   authentication, quota enforcement, and the normal source reads. Any change to the progress row,
   edition, display name, or catalog/alias snapshot regenerates the representation.
+- With `PROGRESS_READ_REVISION_ENABLED=true`, the solo route instead keeps up to 512 prior validators
+  per isolate. After authentication and quota enforcement, a known ETag can use the
+  `read_api_progress` RPC to compare the row revision and edition without returning the progress
+  JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
+  invalidated validators use the full data from the same RPC and regenerate the payload ETag.
+  Team progress uses the existing path.
 - Read responses are `private` (token-scoped) — no shared/edge caching of authenticated progress.
 - The ETag digest and the gzip decision both derive from the same serialized UTF-8 payload bytes,
   so the validator and the payload can never disagree. The wire body is those bytes uncompressed,
@@ -228,7 +236,8 @@ Objective patches preserve omitted fields. Reconciliation retains unknown record
 timestamps or carries progress across reset epochs. Histories retain their original event IDs.
 Database reconciliation under the progress-row lock also protects against older browser clients.
 
-The flag defaults to false. Deploy the matching Tracker schema and consumers before enabling it;
-activate actual mappings only with the corresponding catalog definitions. Manifest reads are bounded
+The production Worker configuration enables this flag. The Worker leaves aliases disabled when
+the flag is unset. Any environment that enables it needs the matching Tracker schema and consumers. Verify authenticated reads with the ledger empty before
+publishing its first mappings and corresponding catalog definitions. Manifest reads are bounded
 to 256 KiB, cached for one minute per database origin, and fail closed after expiry if unavailable
-or invalid. No alias is activated by this change and no bulk backfill is required.
+or invalid. Publishing mappings does not require a bulk backfill.

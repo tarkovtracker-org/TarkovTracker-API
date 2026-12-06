@@ -1,7 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './types';
 import { logger } from './utils/logger';
-import { inspectLimiterState, type LimiterStateCategory } from './limiterMaintenance';
+import {
+  assertMaintenanceVersion, inspectLimiterState, type LimiterMaintenanceOptions, type LimiterStateCategory,
+} from './limiterMaintenance';
 type RateLimitAnchor = 'utc-day';
 type RateLimitOptions = {
   anchor?: RateLimitAnchor;
@@ -41,6 +43,7 @@ export type RateLimitResult = {
 };
 const RATE_LIMIT_TIMEOUT_MS = 3000;
 const RATE_LIMIT_SLOW_MS = 200;
+const UTC_RESET_SKEW_MS = 5000;
 const DAY_MS = 86400000;
 function nextUtcMidnight(now: number): number {
   return Math.floor(now / DAY_MS) * DAY_MS + DAY_MS;
@@ -110,15 +113,12 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
     this.pending = result.catch(() => {});
     return result;
   }
-  async maintainExpiredState(options: { apply?: boolean } = {}): Promise<{
+  async maintainExpiredState(options: LimiterMaintenanceOptions): Promise<{
     category: LimiterStateCategory;
     status: 'empty' | 'unknown' | 'extra-storage' | 'active' | 'eligible' | 'deleted';
   }> {
-    if (
-      !options || typeof options !== 'object' || Array.isArray(options) ||
-      Object.keys(options).some((key) => key !== 'apply') ||
-      (options.apply !== undefined && typeof options.apply !== 'boolean')
-    ) throw new TypeError('Invalid maintenance options');
+    // A service binding and this object may run different builds during deployment.
+    assertMaintenanceVersion(options, this.env.CF_VERSION_METADATA?.id);
     return this.exclusive(async () => {
       // Read storage directly, never load()/fetch(): dry-run cannot consume quota,
       // change the cache, write state, or schedule/cancel an alarm.
@@ -293,22 +293,32 @@ function isRemaining(value: unknown, allowed: boolean, limit: number): value is 
   if (value < 0 || value > limit) return false;
   return allowed ? value < limit : value === 0;
 }
-function isResetAt(value: unknown, now: number, windowSec: number): value is number {
+function isResetAt(
+  value: unknown,
+  now: number,
+  windowSec: number,
+  anchor?: RateLimitAnchor
+): value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return false;
+  const maxResetAt = now + windowSec * 1000;
+  if (value > now && value <= maxResetAt) return true;
+  // Account for transit across midnight and brief clock disagreement between isolates.
   return (
-    typeof value === 'number' &&
-    Number.isFinite(value) &&
-    value > now &&
-    value <= now + windowSec * 1000
+    anchor === 'utc-day' &&
+    value % DAY_MS === 0 &&
+    value >= now - UTC_RESET_SKEW_MS &&
+    value <= maxResetAt + UTC_RESET_SKEW_MS
   );
 }
 function normalizeLimiterPayload(
   data: LimiterPayload,
   limit: number,
-  windowSec: number
+  windowSec: number,
+  anchor?: RateLimitAnchor
 ): RateLimitResult | null {
   if (!isAllowed(data.allowed)) return null;
   if (!isRemaining(data.remaining, data.allowed, limit)) return null;
-  if (!isResetAt(data.resetAt, Date.now(), windowSec)) return null;
+  if (!isResetAt(data.resetAt, Date.now(), windowSec, anchor)) return null;
   if (!data.allowed) {
     return {
       allowed: false,
@@ -328,7 +338,8 @@ function normalizeLimiterPayload(
 async function parseRateLimitResponse(
   response: Response,
   limit: number,
-  windowSec: number
+  windowSec: number,
+  anchor?: RateLimitAnchor
 ): Promise<RateLimitResult> {
   if (!response.ok) return unavailable('http_status');
   let data: unknown;
@@ -339,7 +350,7 @@ async function parseRateLimitResponse(
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return unavailable('bad_json');
   return (
-    normalizeLimiterPayload(data as LimiterPayload, limit, windowSec) ?? unavailable('bad_json')
+    normalizeLimiterPayload(data as LimiterPayload, limit, windowSec, anchor) ?? unavailable('bad_json')
   );
 }
 export async function rateLimit(
@@ -351,6 +362,6 @@ export async function rateLimit(
 ): Promise<RateLimitResult> {
   const response = await callRateLimiter(env, key, limit, windowSec, options);
   return response instanceof Response
-    ? parseRateLimitResponse(response, limit, windowSec)
+    ? parseRateLimitResponse(response, limit, windowSec, options?.anchor)
     : response;
 }

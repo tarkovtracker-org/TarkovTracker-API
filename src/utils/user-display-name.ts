@@ -3,9 +3,10 @@ import {
   extractUserMetadataUsername,
   getUserMetadataString,
 } from '@tarkovtracker/progress-contracts/userMetadata';
-import { logger } from './logger';
-import { getMemoryCache, setMemoryCache } from './memory-cache';
-import type { Env } from '../types';
+import { logger } from '@/utils/logger';
+import { getMemoryCache, setMemoryCache } from '@/utils/memory-cache';
+import type { Env } from '@/types';
+import { discardSupabaseBody, fetchSupabase } from '../services/supabase';
 const DISPLAY_NAME_CACHE_TTL_SECONDS = 86400;
 // Match the existing Supabase tier, quota and usage request deadline.
 const DISPLAY_NAME_FETCH_TIMEOUT_MS = 3000;
@@ -22,23 +23,22 @@ const fetchDisplayName = async (env: Env, userId: string): Promise<string | null
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DISPLAY_NAME_FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users/${userId}`, {
-      headers: {
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-        'Content-Type': 'application/json',
-      },
+    const response = await fetchSupabase(env, `/auth/v1/admin/users/${userId}`, {
+      headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      await discardSupabaseBody(response);
+      return null;
+    }
     return resolveDisplayName(metadataRecord(await response.json()));
-  } catch (error) {
+  } catch {
     if (controller.signal.aborted) {
       logger.warn('[getUserDisplayName] Display name lookup timed out', {
         timeoutMs: DISPLAY_NAME_FETCH_TIMEOUT_MS,
       });
     } else {
-      logger.error('[getUserDisplayName] Failed to resolve display name:', error);
+      logger.error('[getUserDisplayName] Failed to resolve display name');
     }
     return null;
   } finally {

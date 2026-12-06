@@ -30,6 +30,8 @@ flowchart LR
   `TIER_LIMITS` in `src/limits.ts`. A unit is consumed when an authenticated request is admitted;
   downstream failures are not refunded. There is no burst bucket, IP backstop or refund
   reconciliation; reintroducing any of them is a regression.
+  The gateway accepts UTC-midnight reset timestamps up to five seconds outside its local window
+  to allow for transit time and clock differences.
 - **Usage accounting.** `record_api_usage` writes `public.api_usage_daily` off the response path.
   It is observability, not a limiter.
 - **Account history.** `record_api_request_activity` writes the final HTTP status and quota
@@ -51,20 +53,34 @@ mode without weighing its abuse impact.
 
 ## Observability
 
-The Worker logs structured `daily_quota_429` (identifies `user_id`, `token_id`) and
+Persisted Workers Logs is the query destination for `api-gateway`. The Worker logs structured
+`daily_quota_429` (identifies `user_id`, `token_id`) and
 `abuse_gate_429` (identifies `ip_hash`, a truncated HMAC-SHA-256 of the client IP keyed by
 `IP_HASH_SECRET`; never the raw IP). In Workers Logs Query Builder, use **Last 24 hours**,
-**Count**, sorted descending:
+filter to the `api-gateway` service, and use **Count**, sorted descending:
 
 | Purpose                               | Filters                                                                   | Group by              |
 | ------------------------------------- | ------------------------------------------------------------------------- | --------------------- |
 | Daily quota denials by user           | `event` equals `daily_quota_429`                                          | `user_id`             |
 | Daily quota denials by user and token | `event` equals `daily_quota_429`                                          | `user_id`, `token_id` |
 | Abuse-gate denials by hashed IP       | `event` equals `abuse_gate_429`; `ip_hash` matches Regex `^[0-9a-f]{16}$` | `ip_hash`             |
+| Daily quota service failures          | `event` equals `daily_quota_unavailable`                                  | `reason`              |
+| Abuse-gate service failures           | `event` equals `abuse_gate_unavailable`                                   | `reason`              |
 
-Do not generate load by deliberately triggering denials. TarkovTracker's admin
-`GET /api/admin/api-usage` reports top consumers from `api_usage_daily`. Logpush, WAF
-verification and alerting are open work ([#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/17)).
+Use an unfiltered event count for the same Worker and time window to confirm logs are available.
+Record the query window, sampling, and any empty results. TarkovTracker's admin
+`GET /api/admin/api-usage` reports top consumers from `api_usage_daily`.
+Do not generate load by deliberately triggering denials.
+
+The zone's shared API and diagnostics rate rule blocks at the edge. Verify its enabled state and
+scope in the `http_ratelimit` ruleset. To verify enforcement, use Cloudflare Security Events and
+filter to the current rule ID and the Block action. Use observed traffic for this check because
+edge blocks can occur before the Worker starts. A matching event provides evidence of enforcement.
+
+Check the [Workers Logs limits](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits)
+and the account's retention before relying on longer query windows. Record the gateway alert owner,
+thresholds, delivery channel, and a verified notification, or explicitly record a decision to defer
+alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/17).
 
 ## Retention
 
@@ -83,6 +99,10 @@ The binding-only `LimiterMaintenance.runBatch` service and
 cleanup. Neither is a public HTTP route. Deployment and production cleanup require separate
 authorization; adding the tooling does not establish that any production state was reclaimed.
 See [the operator procedure](./operations.md#expired-limiter-state-maintenance-16).
+
+The service processes distinct objects in groups of up to four. Both RPC boundaries check the
+executing Worker version before storage access. If a rollout leaves a partial receipt, the operator
+verifies the replacement version and dry-runs the same page before resuming.
 
 Object IDs are opaque: this process inventories **recognized expired state**, not exact legacy
 burst/IP objects. It can reclaim expired daily or Pages state too, which the normal limiter already

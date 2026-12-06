@@ -57,6 +57,10 @@ Edge Function; this Worker only validates them. Facts clients rely on:
 - At most 3 active tokens per account (database trigger); creation is limited to 3 per hour.
   Renaming changes only the token's `note`.
 
+API token activity uses the reported User-Agent product as the client label. Browser requests from
+the exact origin `https://tarkov.dev` appear as `tarkov.dev`. The label is for activity reporting
+only.
+
 ## Task acceptance and writes
 
 Single and batch task updates accept `active`, `completed`, `failed` and `uncompleted`.
@@ -66,9 +70,10 @@ changes never reset or accept successors. Task writes validate IDs against the m
 enabled identity manifest before persisting the requested state; they do not evaluate dependencies.
 
 Progress reads expose optional `active`. Explicit acceptance is returned as true only for unfinished,
-nonfailed tasks. Terminal records return false even if stored legacy flags conflict. Unfinished
+nonfailed, valid tasks. Terminal and invalid records return false even if stored flags conflict. Unfinished
 legacy records with no `active` field omit it, preserving unknown acceptance instead of inventing it.
-The `/progress` and `/team/progress` endpoints apply the same projection. Idempotent writes
+The `/progress` and `/team/progress` endpoints apply the same projection. Personal progress includes
+`meta.supportsTaskAcceptance: true` even with no task rows. Idempotent writes
 refresh the requested record timestamp without creating a new `lastApiUpdate` notification.
 
 ## Rate limits
@@ -94,11 +99,14 @@ infrastructure protection, not a customer quota, and is not advertised as a per-
 Authentication and the quota check run before input validation, so a malformed request from an
 unauthenticated or over-quota client returns `401`/`429`, not `400`. Responses with a quota
 decision carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix
-seconds); authorized validation `400`s carry them too. A denial returns `429` with `Retry-After`
+seconds), including validation `400`s and downstream `500`s after quota admission. A denial returns `429` with `Retry-After`
 (free-tier bodies include an upgrade link). Abuse-gate `429`s carry only `Retry-After`. When the
 quota service is unavailable the request is served without `X-RateLimit-*` headers (fail open).
 
 ## Progress write validation
+
+The level path segment must decode to ASCII decimal digits representing a value from 1 through 79.
+Authentication, permissions and quota enforcement precede decoding and validation.
 
 Task, objective and batch JSON bodies are limited to 262144 bytes (256 KiB), counted from the
 request stream before JSON decoding, independently of `Content-Length`. Larger bodies return
@@ -134,6 +142,7 @@ when a level or reputation changes.
 `GET /progress` and `GET /team/progress` return a weak `ETag` derived from the response payload
 and `Cache-Control: private, max-age=15`. Send it back in `If-None-Match`; an unchanged payload
 returns `304` with an empty body. A `304` still counts against the daily quota.
+Team progress members are ordered by user ID so database row order does not affect the ETag.
 
 Bodies of 1 KiB or more are gzipped when the client accepts gzip; smaller ones are sent
 uncompressed. `gzip;q=0` is honored as a refusal; `identity;q=0` with gzip accepted forces gzip
@@ -165,7 +174,8 @@ Objective patches preserve omitted fields. Reconciliation retains unknown record
 timestamps or carries progress across reset epochs. Histories retain their original event IDs.
 Database reconciliation under the progress-row lock also protects against older browser clients.
 
-The flag defaults to false. Deploy the matching Tracker schema and consumers before enabling it;
-activate actual mappings only with the corresponding catalog definitions. Manifest reads are bounded
+The production Worker configuration enables this flag. The Worker leaves aliases disabled when
+the flag is unset. Any environment that enables it needs the matching Tracker schema and consumers. Verify authenticated reads with the ledger empty before
+publishing its first mappings and corresponding catalog definitions. Manifest reads are bounded
 to 256 KiB, cached for one minute per database origin, and fail closed after expiry if unavailable
-or invalid. No alias is activated by this change and no bulk backfill is required.
+or invalid. Publishing mappings does not require a bulk backfill.

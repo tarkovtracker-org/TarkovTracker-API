@@ -1,0 +1,164 @@
+name: Finish issue 16 limiter cleanup
+on:
+  workflow_dispatch:
+    inputs:
+      checkpoint:
+        description: Encrypted checkpoint from the verified production sweep
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: issue-16-limiter-cleanup
+  cancel-in-progress: false
+jobs:
+  slice-1:
+    if: github.repository == 'tarkovtracker-org/TarkovTracker-API' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: &sweep-permissions
+      actions: read
+      contents: read
+    outputs: &sweep-outputs
+      complete: ${{ steps.sweep.outputs.complete }}
+    env:
+      SLICE: '1'
+      INITIAL: ${{ inputs.checkpoint }}
+    steps: &sweep-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned dependencies
+        run: |
+          corepack enable pnpm
+          corepack prepare "$(node -p 'require("./package.json").packageManager')" --activate
+          test "$(pnpm --version)" = 11.14.0
+          pnpm install --frozen-lockfile
+      - name: Fetch checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$SLICE" -ge 1 && test "$SLICE" -le 8
+          if [ "$SLICE" = 1 ]; then
+            test -n "${INITIAL:-}"
+            printf '%s\n' "$INITIAL" > "$RUNNER_TEMP/input.sealed"
+          else
+            gh run download "$GITHUB_RUN_ID" --name "limiter-slice-$((SLICE - 1))" --dir "$RUNNER_TEMP/previous-slice"
+            mv "$RUNNER_TEMP/previous-slice/checkpoint.sealed" "$RUNNER_TEMP/input.sealed"
+          fi
+      - name: Dry-run, apply, and verify bounded batches
+        id: sweep
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          LIM_SWEEP_KEY: ${{ secrets.LIM_SWEEP_KEY }}
+        run: |
+          mode='continue'
+          if [ "$SLICE" = 1 ]; then mode='initial'; fi
+          node scripts/limiter-sweep/job.mjs "$mode" "$RUNNER_TEMP/input.sealed" "$RUNNER_TEMP/checkpoint.sealed"
+      - name: Save encrypted checkpoint
+        if: always() && steps.sweep.outcome != '' && steps.sweep.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: limiter-slice-${{ env.SLICE }}
+          path: ${{ runner.temp }}/checkpoint.sealed*
+          if-no-files-found: error
+          retention-days: 2
+  slice-2:
+    needs: slice-1
+    if: github.run_attempt == 1 && needs.slice-1.outputs.complete == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: *sweep-permissions
+    outputs: *sweep-outputs
+    env:
+      SLICE: '2'
+    steps: *sweep-steps
+  slice-3:
+    needs: slice-2
+    if: github.run_attempt == 1 && needs.slice-2.outputs.complete == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: *sweep-permissions
+    outputs: *sweep-outputs
+    env:
+      SLICE: '3'
+    steps: *sweep-steps
+  slice-4:
+    needs: slice-3
+    if: github.run_attempt == 1 && needs.slice-3.outputs.complete == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: *sweep-permissions
+    outputs: *sweep-outputs
+    env:
+      SLICE: '4'
+    steps: *sweep-steps
+  slice-5:
+    needs: slice-4
+    if: github.run_attempt == 1 && needs.slice-4.outputs.complete == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: *sweep-permissions
+    outputs: *sweep-outputs
+    env:
+      SLICE: '5'
+    steps: *sweep-steps
+  slice-6:
+    needs: slice-5
+    if: github.run_attempt == 1 && needs.slice-5.outputs.complete == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: *sweep-permissions
+    outputs: *sweep-outputs
+    env:
+      SLICE: '6'
+    steps: *sweep-steps
+  slice-7:
+    needs: slice-6
+    if: github.run_attempt == 1 && needs.slice-6.outputs.complete == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: *sweep-permissions
+    outputs: *sweep-outputs
+    env:
+      SLICE: '7'
+    steps: *sweep-steps
+  slice-8:
+    needs: slice-7
+    if: github.run_attempt == 1 && needs.slice-7.outputs.complete == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    environment: issue-16-maintenance
+    permissions: *sweep-permissions
+    outputs: *sweep-outputs
+    env:
+      SLICE: '8'
+    steps: *sweep-steps
+  close-verified-issue:
+    needs: [slice-1, slice-2, slice-3, slice-4, slice-5, slice-6, slice-7, slice-8]
+    if: always() && !cancelled() && github.repository == 'tarkovtracker-org/TarkovTracker-API' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Close issue after the terminal cursor and health verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPLETE: ${{ contains(needs.*.outputs.complete, 'true') }}
+        run: |
+          if [ "$COMPLETE" != 'true' ]; then
+            echo 'The bounded run ended before the verified terminal cursor.' >&2
+            exit 1
+          fi
+          gh issue close 16 --repo "$GITHUB_REPOSITORY" --reason completed --comment \
+            "The production limiter sweep reached its terminal cursor. The final batch passed API and Pages health checks. Aggregate results are in [the verified workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."

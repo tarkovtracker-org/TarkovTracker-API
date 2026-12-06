@@ -2,7 +2,8 @@ import aliasFixture from '@tarkovtracker/progress-contracts/fixtures/task-id-ali
 import branchFixture from '@tarkovtracker/progress-contracts/fixtures/task-failure-branches.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker, { ApiGatewayRateLimiter } from '../index';
-import { deleteMemoryCache } from '../utils/memory-cache';
+import { getHideoutStations, getTasks } from '../services/tarkov';
+import { catalogMemoryCache, deleteMemoryCache, setMemoryCache } from '../utils/memory-cache';
 import type { Env, GameMode } from '../types';
 const makeLimiter = (
   payload: { allowed: boolean; remaining: number; resetAt?: number } = {
@@ -255,12 +256,12 @@ const createBaseFetchMock = ({
 beforeEach(() => {
   deleteMemoryCache('user-display:user-1');
   deleteMemoryCache('user-display:user-2');
-  deleteMemoryCache('tarkov:tasks:regular');
-  deleteMemoryCache('tarkov:tasks:pve');
-  deleteMemoryCache('tarkov:tasks:pvp-season');
-  deleteMemoryCache('tarkov:hideout:regular');
-  deleteMemoryCache('tarkov:hideout:pve');
-  deleteMemoryCache('tarkov:hideout:pvp-season');
+  catalogMemoryCache.delete('tarkov:tasks:regular');
+  catalogMemoryCache.delete('tarkov:tasks:pve');
+  catalogMemoryCache.delete('tarkov:tasks:pvp-season');
+  catalogMemoryCache.delete('tarkov:hideout:regular');
+  catalogMemoryCache.delete('tarkov:hideout:pve');
+  catalogMemoryCache.delete('tarkov:hideout:pvp-season');
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => new Response('Unmocked fetch: missing test handler', { status: 500 }))
@@ -555,6 +556,104 @@ describe('api-gateway', () => {
     const retryAfter = Number(res.headers.get('Retry-After'));
     expect(retryAfter).toBeGreaterThan(0);
     expect(retryAfter).toBeLessThanOrEqual(31);
+  });
+  describe('level updates and quota response contracts', () => {
+    const levelRequest = (segment: string, mode?: GameMode) =>
+      buildRequest(`/progress/level/${segment}`, {
+        method: 'POST',
+        headers: mode === undefined ? undefined : { Authorization: bearerForMode(mode) },
+      });
+    const quotaHeaders = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'];
+    it.each([
+      ['pvp', '1', 1, 'pvp_data'],
+      ['pve', '79', 79, 'pve_data'],
+      ['seasonal', '%31', 1, 'seasonal_data'],
+    ] as const)('updates %s levels through the correct field', async (mode, segment, level, field) => {
+      const onMerge = vi.fn();
+      vi.stubGlobal('fetch', createBaseFetchMock({ gameMode: mode, onMerge }));
+      const result = await worker.fetch(levelRequest(segment, mode), BASE_ENV);
+      expect(result.status).toBe(200);
+      await expect(result.json()).resolves.toMatchObject({ data: { level } });
+      expect(onMerge).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ p_field: field, p_set: { level } })
+      );
+      for (const header of quotaHeaders) expect(result.headers.get(header)).toMatch(/^\d+$/);
+    });
+    it.each(['0', '80', '-1', 'abc', '1.5', '%20', '1%20', '1%0A', '1x', '%ZZ'])(
+      'rejects an admitted invalid level %s with quota headers',
+      async (segment) => {
+        const onMerge = vi.fn();
+        vi.stubGlobal('fetch', createBaseFetchMock({ onMerge }));
+        const result = await worker.fetch(levelRequest(segment, 'pvp'), BASE_ENV);
+        expect(result.status).toBe(400);
+        await expect(result.json()).resolves.toMatchObject({
+          error: 'Invalid level value (must be 1-79)',
+        });
+        for (const header of quotaHeaders) expect(result.headers.get(header)).toMatch(/^\d+$/);
+        expect(onMerge).not.toHaveBeenCalled();
+      }
+    );
+    it('runs authentication, permission and quota checks before level validation', async () => {
+      const onMerge = vi.fn();
+      vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'], onMerge }));
+      expect((await worker.fetch(levelRequest('%ZZ'), BASE_ENV)).status).toBe(401);
+      expect((await worker.fetch(levelRequest('%ZZ', 'pvp'), BASE_ENV)).status).toBe(403);
+      vi.stubGlobal('fetch', createBaseFetchMock({ onMerge }));
+      const response = await worker.fetch(levelRequest('%ZZ', 'pvp'), {
+        ...BASE_ENV,
+        API_GATEWAY_LIMITER: makeLimiter({ allowed: false, remaining: 0 }),
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get('X-RateLimit-Remaining')).toBe('0');
+      expect(onMerge).not.toHaveBeenCalled();
+    });
+    it('preserves quota headers when a write fails after admission', async () => {
+      vi.stubGlobal('fetch', createBaseFetchMock({ mergeResult: '0' }));
+      const response = await worker.fetch(levelRequest('1', 'pvp'), BASE_ENV);
+      expect(response.status).toBe(500);
+      for (const header of quotaHeaders) expect(response.headers.get(header)).toMatch(/^\d+$/);
+    });
+    it('omits quota headers on 500 responses before admission or when quota fails open', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+      const before = await worker.fetch(levelRequest('1', 'pvp'), BASE_ENV);
+      expect(before.status).toBe(500);
+      vi.stubGlobal('fetch', createBaseFetchMock({ mergeResult: '0' }));
+      const failOpen = await worker.fetch(levelRequest('1', 'pvp'), {
+        ...BASE_ENV,
+        API_GATEWAY_LIMITER: makeLimiter({ allowed: true, remaining: -1 }),
+      });
+      expect(failOpen.status).toBe(500);
+      for (const header of quotaHeaders) {
+        expect(before.headers.get(header)).toBeNull();
+        expect(failOpen.headers.get(header)).toBeNull();
+      }
+    });
+    it('publishes quota headers on every authenticated success and the objective response minimum', async () => {
+      const response = await worker.fetch(buildRequest('/openapi.json'), BASE_ENV);
+      expect(response.status).toBe(200);
+      type Operation = { responses: Record<string, { headers?: Record<string, unknown> }> };
+      const spec = await response.json<{
+        paths: Record<string, Record<string, Operation>>;
+        components: { schemas: Record<string, unknown> };
+      }>();
+      const endpoints = [
+        ['get', '/token'],
+        ['get', '/progress'],
+        ['get', '/team/progress'],
+        ['post', '/progress/level/{level}'],
+        ['post', '/progress/task/{taskId}'],
+        ['post', '/progress/task/objective/{objectiveId}'],
+        ['post', '/progress/tasks'],
+      ];
+      for (const [method, path] of endpoints) {
+        expect(Object.keys(spec.paths[path][method].responses['200'].headers ?? {})).toEqual(
+          expect.arrayContaining(quotaHeaders)
+        );
+      }
+      expect(spec.components.schemas.UpdateObjectiveResponse).toMatchObject({
+        properties: { data: { properties: { count: { minimum: 0 } } } },
+      });
+    });
   });
   it.each([
     ['single completed prerequisite', 'complete', '/progress/task/task-main', 'completed'],
@@ -1777,7 +1876,8 @@ describe('api-gateway', () => {
       vi.stubGlobal('fetch', fetchMock);
       const res = await worker.fetch(progressRequest(mode), BASE_ENV);
       expect(res.status).toBe(200);
-      const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
+      expect(await res.json()).toMatchObject({ meta: { supportsTaskAcceptance: true, gameMode: mode } });
+    const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
       expect(requestUrl?.searchParams.get('game_mode')).toBe(`eq.${mode}`);
       expect(requestUrl?.searchParams.get('season_number')).toBe(`eq.${expectedSeason}`);
       expect(requestUrl?.searchParams.get('select')).toBe('user_id,progress_data');
@@ -2044,6 +2144,59 @@ describe('api-gateway', () => {
       method: 'GET',
       headers: { Authorization: bearerForMode(mode), ...headers },
     });
+  it('falls back to the auth display name for a legacy non-string teammate name', async () => {
+    const baseFetch = createBaseFetchMock({
+      permissions: ['TP'],
+      teamId: 'team-1',
+      teamMembers: ['user-1', 'user-2'],
+    });
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/user_game_mode_progress')) {
+        return jsonResponse([
+          { user_id: 'user-1', progress_data: { displayName: 'Teammate', level: 6 } },
+          { user_id: 'user-2', progress_data: { displayName: 42, level: 7 } },
+        ]);
+      }
+      if (url.pathname.endsWith('/auth/v1/admin/users/user-2')) {
+        return jsonResponse({ user_metadata: { full_name: 'Recovered Name' } });
+      }
+      return baseFetch(input, init);
+    });
+    const response = await worker.fetch(teamProgressRequest(), BASE_ENV);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      data: [
+        { userId: 'user-1', displayName: 'Teammate', playerLevel: 6 },
+        { userId: 'user-2', displayName: 'Recovered Name', playerLevel: 7 },
+      ],
+    });
+  });
+  it('keeps team order and the ETag stable across membership response order changes', async () => {
+    const baseFetch = createBaseFetchMock({ permissions: ['TP'], teamId: 'team-1' });
+    const orders: Array<string | null> = [];
+    const reversed = ['user-2', 'user-1'];
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/team_memberships') && url.searchParams.has('team_id')) {
+        orders.push(url.searchParams.get('order'));
+        const ids = orders.length === 1 ? reversed : [...reversed].reverse();
+        return jsonResponse(ids.map((user_id) => ({ user_id })));
+      }
+      return baseFetch(input, init);
+    });
+    const first = await worker.fetch(teamProgressRequest(), BASE_ENV);
+    expect(first.status).toBe(200);
+    const etag = first.headers.get('ETag');
+    expect(etag).toBeTruthy();
+    const next = await worker.fetch(teamProgressRequest('pvp', { 'If-None-Match': etag! }), BASE_ENV);
+    expect(next.status).toBe(304);
+    expect(next.headers.get('ETag')).toBe(etag);
+    await expect(first.json()).resolves.toMatchObject({
+      data: [{ userId: 'user-1' }, { userId: 'user-2' }],
+    });
+    expect(orders).toEqual(['user_id.asc', 'user_id.asc']);
+  });
   const metadataCases = [
     { provider: 'email', metadata: { full_name: 'QA Member' }, expected: 'QA Member' },
     { provider: 'discord', metadata: { name: 'Legacy#1234' }, expected: 'Legacy' },
@@ -2199,7 +2352,7 @@ describe('api-gateway', () => {
       expect(changed.status).toBe(200);
       expect(changed.headers.get('ETag')).not.toBe(etag);
       expect(await changed.json()).toMatchObject({ data: { gameEdition: 2 } });
-      deleteMemoryCache('tarkov:tasks:regular');
+      catalogMemoryCache.delete('tarkov:tasks:regular');
       digest.mockClear();
       const refreshed = await worker.fetch(
         progressRequest('pvp', { 'If-None-Match': changed.headers.get('ETag')! }),
@@ -2209,6 +2362,44 @@ describe('api-gateway', () => {
       expect(digest).toHaveBeenCalledTimes(2); // A refreshed catalog requires a fresh payload.
     } finally {
       digest.mockRestore();
+    }
+  });
+  it('preserves the catalog references and metadata-only 304 during user cache churn', async () => {
+    const baseFetch = createBaseFetchMock({ permissions: ['GP'] });
+    const knownRevisions: Array<string | null> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/rest/v1/rpc/read_api_progress')) {
+        const { p_known_revision } = JSON.parse(String(init?.body));
+        knownRevisions.push(p_known_revision);
+        const unchanged = p_known_revision === 'catalog-cache-test';
+        return jsonResponse({
+          revision: 'catalog-cache-test',
+          game_edition: 1,
+          unchanged,
+          progress_data: unchanged ? null : { level: 5, displayName: 'Test player' },
+        });
+      }
+      return baseFetch(url, init);
+    });
+    const env: Env = { ...BASE_ENV, PROGRESS_READ_REVISION_ENABLED: 'true' };
+    const first = await worker.fetch(progressRequest(), env);
+    expect(first.status).toBe(200);
+    const etag = first.headers.get('ETag');
+    expect(etag).toBeTruthy();
+    const [tasks, hideout] = await Promise.all([getTasks('pvp'), getHideoutStations('pvp')]);
+    const userKeys = Array.from({ length: 600 }, (_, i) => [
+      `tier:cache-test-${i}`,
+      `user-display:cache-test-${i}`,
+    ]).flat();
+    try {
+      for (const key of userKeys) setMemoryCache(key, 'test', 60);
+      const response = await worker.fetch(progressRequest('pvp', { 'If-None-Match': etag! }), env);
+      expect(response.status).toBe(304);
+      expect(knownRevisions).toEqual([null, 'catalog-cache-test']);
+      expect(await getTasks('pvp')).toBe(tasks);
+      expect(await getHideoutStations('pvp')).toBe(hideout);
+    } finally {
+      for (const key of userKeys) deleteMemoryCache(key);
     }
   });
   it('returns the full body when If-None-Match does not match', async () => {

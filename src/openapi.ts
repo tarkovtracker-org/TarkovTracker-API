@@ -1,3 +1,8 @@
+const dailyQuotaHeaders = {
+  'X-RateLimit-Limit': { $ref: '#/components/headers/RateLimitLimit' },
+  'X-RateLimit-Remaining': { $ref: '#/components/headers/RateLimitRemaining' },
+  'X-RateLimit-Reset': { $ref: '#/components/headers/RateLimitReset' },
+} as const;
 export const OPENAPI_SPEC = {
   openapi: '3.1.0',
   info: {
@@ -164,6 +169,14 @@ export const OPENAPI_SPEC = {
               },
             },
           },
+        },
+      },
+      InternalServerError: {
+        description:
+          'Internal server error. Daily quota headers are included when the request received a quota decision.',
+        headers: dailyQuotaHeaders,
+        content: {
+          'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } },
         },
       },
       PayloadTooLarge: {
@@ -433,6 +446,10 @@ export const OPENAPI_SPEC = {
         properties: {
           self: { type: 'string' },
           gameMode: { $ref: '#/components/schemas/GameMode' },
+          supportsTaskAcceptance: {
+            type: 'boolean',
+            description: 'The server supports explicit task acceptance on reads and writes.',
+          },
         },
         required: ['self', 'gameMode'],
       },
@@ -495,10 +512,8 @@ export const OPENAPI_SPEC = {
           {
             success: true,
             data: {
-              tasksProgress: [
-                { id: 'task-1', complete: true, active: false, failed: false, invalid: false },
-              ],
-              taskObjectivesProgress: [{ id: 'obj-1', complete: true, count: 2, invalid: false }],
+              tasksProgress: [{ id: 'task-1', complete: false, active: true }],
+              taskObjectivesProgress: [{ id: 'obj-1', complete: true, count: 2 }],
               hideoutModulesProgress: [],
               hideoutPartsProgress: [],
               tradersProgress: [{ id: '54cb50c76803fa8b248b4571', level: 2, reputation: 0.35 }],
@@ -508,7 +523,7 @@ export const OPENAPI_SPEC = {
               gameEdition: 1,
               pmcFaction: 'USEC',
             },
-            meta: { self: 'user-uuid', gameMode: 'pvp' },
+            meta: { self: 'user-uuid', gameMode: 'pvp', supportsTaskAcceptance: true },
           },
         ],
       },
@@ -641,7 +656,7 @@ export const OPENAPI_SPEC = {
             properties: {
               objectiveId: { type: 'string' },
               state: { type: 'string', enum: ['completed', 'uncompleted'] },
-              count: { type: 'number' },
+              count: { type: 'number', minimum: 0 },
               message: { type: 'string' },
             },
             required: ['objectiveId', 'message'],
@@ -761,6 +776,7 @@ export const OPENAPI_SPEC = {
         responses: {
           '200': {
             description: 'Token info',
+            headers: dailyQuotaHeaders,
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/TokenInfoResponse' },
@@ -771,6 +787,7 @@ export const OPENAPI_SPEC = {
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
           '429': { $ref: '#/components/responses/RateLimited' },
+          '500': { $ref: '#/components/responses/InternalServerError' },
         },
       },
     },
@@ -795,9 +812,7 @@ export const OPENAPI_SPEC = {
               'Cache-Control': { $ref: '#/components/headers/ReadCacheControl' },
               Vary: { $ref: '#/components/headers/ReadVary' },
               'Content-Encoding': { $ref: '#/components/headers/ContentEncoding' },
-              'X-RateLimit-Limit': { $ref: '#/components/headers/RateLimitLimit' },
-              'X-RateLimit-Remaining': { $ref: '#/components/headers/RateLimitRemaining' },
-              'X-RateLimit-Reset': { $ref: '#/components/headers/RateLimitReset' },
+              ...dailyQuotaHeaders,
             },
             content: {
               'application/json': {
@@ -811,6 +826,7 @@ export const OPENAPI_SPEC = {
           '403': { $ref: '#/components/responses/Forbidden' },
           '406': { $ref: '#/components/responses/NotAcceptable' },
           '429': { $ref: '#/components/responses/RateLimited' },
+          '500': { $ref: '#/components/responses/InternalServerError' },
           '503': { $ref: '#/components/responses/CatalogUnavailable' },
         },
       },
@@ -836,9 +852,7 @@ export const OPENAPI_SPEC = {
               'Cache-Control': { $ref: '#/components/headers/ReadCacheControl' },
               Vary: { $ref: '#/components/headers/ReadVary' },
               'Content-Encoding': { $ref: '#/components/headers/ContentEncoding' },
-              'X-RateLimit-Limit': { $ref: '#/components/headers/RateLimitLimit' },
-              'X-RateLimit-Remaining': { $ref: '#/components/headers/RateLimitRemaining' },
-              'X-RateLimit-Reset': { $ref: '#/components/headers/RateLimitReset' },
+              ...dailyQuotaHeaders,
             },
             content: {
               'application/json': {
@@ -852,6 +866,7 @@ export const OPENAPI_SPEC = {
           '403': { $ref: '#/components/responses/Forbidden' },
           '406': { $ref: '#/components/responses/NotAcceptable' },
           '429': { $ref: '#/components/responses/RateLimited' },
+          '500': { $ref: '#/components/responses/InternalServerError' },
           '503': { $ref: '#/components/responses/CatalogUnavailable' },
         },
       },
@@ -878,6 +893,7 @@ export const OPENAPI_SPEC = {
         responses: {
           '200': {
             description: 'Level updated',
+            headers: dailyQuotaHeaders,
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/UpdateLevelResponse' },
@@ -888,6 +904,7 @@ export const OPENAPI_SPEC = {
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
           '429': { $ref: '#/components/responses/RateLimited' },
+          '500': { $ref: '#/components/responses/InternalServerError' },
         },
       },
     },
@@ -926,6 +943,7 @@ export const OPENAPI_SPEC = {
         responses: {
           '200': {
             description: 'Task updated',
+            headers: dailyQuotaHeaders,
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/UpdateTaskResponse' },
@@ -937,6 +955,7 @@ export const OPENAPI_SPEC = {
           '403': { $ref: '#/components/responses/Forbidden' },
           '413': { $ref: '#/components/responses/PayloadTooLarge' },
           '429': { $ref: '#/components/responses/RateLimited' },
+          '500': { $ref: '#/components/responses/InternalServerError' },
           '503': { $ref: '#/components/responses/CatalogUnavailable' },
         },
       },
@@ -975,6 +994,7 @@ export const OPENAPI_SPEC = {
         responses: {
           '200': {
             description: 'Objective updated',
+            headers: dailyQuotaHeaders,
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/UpdateObjectiveResponse' },
@@ -986,6 +1006,7 @@ export const OPENAPI_SPEC = {
           '403': { $ref: '#/components/responses/Forbidden' },
           '413': { $ref: '#/components/responses/PayloadTooLarge' },
           '429': { $ref: '#/components/responses/RateLimited' },
+          '500': { $ref: '#/components/responses/InternalServerError' },
           '503': { $ref: '#/components/responses/CatalogUnavailable' },
         },
       },
@@ -1029,6 +1050,7 @@ export const OPENAPI_SPEC = {
         responses: {
           '200': {
             description: 'Tasks updated',
+            headers: dailyQuotaHeaders,
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/UpdateTasksResponse' },
@@ -1040,6 +1062,7 @@ export const OPENAPI_SPEC = {
           '403': { $ref: '#/components/responses/Forbidden' },
           '413': { $ref: '#/components/responses/PayloadTooLarge' },
           '429': { $ref: '#/components/responses/RateLimited' },
+          '500': { $ref: '#/components/responses/InternalServerError' },
           '503': { $ref: '#/components/responses/CatalogUnavailable' },
         },
       },

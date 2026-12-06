@@ -8,14 +8,21 @@ describe('limiter maintenance in real workerd', () => {
   let harness: TestHarness;
   let namespace: Namespace;
   let client: Service<Client>;
+  let expectedVersion: string;
+  const dryRun = () => ({ expectedVersion });
+  const apply = () => ({ expectedVersion, apply: true });
   beforeAll(async () => {
     harness = createTestHarness({
       root: fileURLToPath(new URL('./fixtures/limiter-maintenance/', import.meta.url)),
       workers: [{ configPath: './wrangler.toml' }, { configPath: './client.toml' }],
     });
     await harness.listen();
-    namespace = (await harness.getWorker().getEnv()).API_GATEWAY_LIMITER as Namespace;
+    const env = await harness.getWorker().getEnv();
+    namespace = env.API_GATEWAY_LIMITER as Namespace;
     client = await harness.getWorker<Record<string, unknown>, { default: typeof Client }>('limiter-maintenance-client-test').getExport();
+    const runtimeVersion = await client.versionForTest();
+    if (!runtimeVersion) throw new Error('Missing version metadata in the test Worker');
+    expectedVersion = runtimeVersion;
   }, 30_000);
   afterAll(async () => { await harness?.close(); }, 30_000);
   const object = (_name: string) => {
@@ -34,11 +41,23 @@ describe('limiter maintenance in real workerd', () => {
     const { id, stub } = object('expired');
     await stub.seed({ count: 3, windowSec: 60, resetAt: Date.now() - 1 });
     const before = await snapshot(stub);
-    expect(await client.runBatch([id])).toEqual({ processed: 1, counts: { 'fixed:eligible': 1 } });
+    expect(await client.runBatch([id], dryRun())).toEqual({ version: expectedVersion, processed: 1, counts: { 'fixed:eligible': 1 } });
     expect(await snapshot(stub)).toEqual(before);
-    expect(await client.runBatch([id], { apply: true })).toEqual({ processed: 1, counts: { 'fixed:deleted': 1 } });
+    expect(await client.runBatch([id], apply())).toEqual({ version: expectedVersion, processed: 1, counts: { 'fixed:deleted': 1 } });
     expect(await snapshot(stub)).toMatchObject({ keys: [], alarm: null });
     expect((await snapshot(stub)).state).toBeUndefined();
+  });
+  it('rejects a different executing version at both private RPC boundaries', async () => {
+    const { id, stub } = object('wrong-version');
+    await stub.seed({ count: 3, windowSec: 60, resetAt: Date.now() - 1 });
+    const before = await snapshot(stub);
+    const otherVersion = expectedVersion === '11111111-1111-1111-1111-111111111111'
+      ? '22222222-2222-2222-2222-222222222222'
+      : '11111111-1111-1111-1111-111111111111';
+    const wrong = { expectedVersion: otherVersion, apply: true };
+    await expect(Promise.resolve().then(() => client.runBatch([id], wrong))).rejects.toThrow('Maintenance version mismatch');
+    expect(await stub.maintenanceErrorForTest(wrong)).toBe('Maintenance version mismatch');
+    expect(await snapshot(stub)).toEqual(before);
   });
   it('preserves active daily/Pages and partially expired sliding quotas', async () => {
     const now = Date.now();
@@ -47,12 +66,15 @@ describe('limiter maintenance in real workerd', () => {
       { count: 2, windowSec: 60, resetAt: now + 60_000, ephemeral: true },
       { count: 2, windowSec: 60, resetAt: now - 60_000, mode: 'sliding', timestamps: [now - 120_000, now] },
     ];
-    for (const [index, state] of states.entries()) {
+    const objects = await Promise.all(states.map(async (state, index) => {
       const { id, stub } = object(`active-${index}`);
       await stub.seed(state);
-      const before = await snapshot(stub);
-      const result = await client.runBatch([id], { apply: true });
-      expect(Object.keys(result.counts)[0]).toMatch(/:active$/);
+      return { id, stub, before: await snapshot(stub) };
+    }));
+    expect((await client.runBatch(objects.map(({ id }) => id), apply())).counts).toEqual({
+      'fixed:active': 2, 'sliding:active': 1,
+    });
+    for (const { stub, before } of objects) {
       expect(await snapshot(stub)).toEqual(before);
     }
   });
@@ -61,7 +83,7 @@ describe('limiter maintenance in real workerd', () => {
       const { id, stub } = object(`extra-${extra}`);
       await stub.seed(extra ? { count: 2, windowSec: 60, resetAt: Date.now() - 1 } : { alien: true }, extra);
       const before = await snapshot(stub);
-      const result = await client.runBatch([id], { apply: true });
+      const result = await client.runBatch([id], apply());
       expect(Object.keys(result.counts)[0]).toMatch(extra ? /:extra-storage$/ : /:unknown$/);
       expect(await snapshot(stub)).toEqual(before);
     }
@@ -69,13 +91,13 @@ describe('limiter maintenance in real workerd', () => {
   it('serializes concurrent maintenance and consumption without losing quota', async () => {
     const { id, stub } = object('concurrent');
     await stub.seed({ count: 5, windowSec: 60, resetAt: Date.now() - 1 });
-    expect((await client.runBatch([id])).counts).toEqual({ 'fixed:eligible': 1 });
+    expect((await client.runBatch([id], dryRun())).counts).toEqual({ 'fixed:eligible': 1 });
     const operations = Array.from({ length: 20 }, (_, index) => index % 2 === 0
       ? consume(stub).then((response) => response.text())
-      : client.runBatch([id], { apply: true }));
+      : client.runBatch([id], apply()));
     await Promise.all(operations);
     expect((await snapshot(stub)).state).toMatchObject({ count: 10 });
-    expect((await client.runBatch([id], { apply: true })).counts).toEqual({ 'fixed:active': 1 });
+    expect((await client.runBatch([id], apply())).counts).toEqual({ 'fixed:active': 1 });
   });
   it('reports SQL-only storage as extra-storage and preserves its table', async () => {
     const { id, stub } = object('sql-only');
@@ -83,8 +105,8 @@ describe('limiter maintenance in real workerd', () => {
     const before = await snapshot(stub);
     expect(before.keys).toEqual([]);
     expect(before.tables).toContainEqual({ name: 'unrecognized' });
-    for (const options of [{}, { apply: true }]) {
-      expect(await client.runBatch([id], options)).toEqual({ processed: 1, counts: { 'unknown:extra-storage': 1 } });
+    for (const options of [dryRun(), apply()]) {
+      expect(await client.runBatch([id], options)).toEqual({ version: expectedVersion, processed: 1, counts: { 'unknown:extra-storage': 1 } });
       expect(await snapshot(stub)).toEqual(before);
     }
   });
@@ -93,14 +115,14 @@ describe('limiter maintenance in real workerd', () => {
     await stub.seed({ count: 5, windowSec: 60, resetAt: Date.now() + 60_000 });
     await (await consume(stub)).text();
     await stub.seed({ count: 5, windowSec: 60, resetAt: Date.now() - 1 });
-    expect((await client.runBatch([id], { apply: true })).counts).toEqual({ 'fixed:deleted': 1 });
+    expect((await client.runBatch([id], apply())).counts).toEqual({ 'fixed:deleted': 1 });
     await stub.seed({ count: 8, windowSec: 60, resetAt: Date.now() + 60_000 });
     expect(await (await consume(stub)).json()).toMatchObject({ remaining: 91 });
   });
   it('validates batches before touching objects and keeps maintenance off public HTTP', async () => {
     const { id } = object('invalid-batch');
     for (const ids of [[], [id, id], Array.from({ length: 101 }, (_, index) => index.toString(16).padStart(64, '0')), ['invalid']]) {
-      await expect(Promise.resolve().then(() => client.runBatch(ids, { apply: true }))).rejects.toThrow('Invalid maintenance batch');
+      await expect(Promise.resolve().then(() => client.runBatch(ids, apply()))).rejects.toThrow('Invalid maintenance batch');
     }
     for (const path of ['/maintainExpiredState', '/LimiterMaintenance', '/api/v2/maintainExpiredState']) {
       const response = await harness.getWorker().fetch(`https://api.tarkovtracker.org${path}`, {

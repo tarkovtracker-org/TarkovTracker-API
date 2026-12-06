@@ -16,6 +16,39 @@ const baseProgress = (taskCompletions: UserProgressData['taskCompletions']): Use
 });
 const entryFor = (tasks: Array<{ id: string; invalid?: boolean }>, id: string) =>
   tasks.find((task) => task.id === id);
+describe('transformProgress legacy data', () => {
+  it('ignores malformed progress entries while preserving well-formed entries', () => {
+    const malformed = { missing: null, text: 'legacy', array: [{ complete: true }] };
+    const progress = {
+      ...baseProgress({}),
+      taskCompletions: { ...malformed, task: { complete: true } },
+      taskObjectives: { ...malformed, objective: { complete: true, count: 2 } },
+      hideoutModules: { ...malformed, module: { complete: true } },
+      hideoutParts: { ...malformed, part: { complete: true, count: 3 } },
+    } as unknown as UserProgressData;
+    expect(transformProgress(progress, 'user-1', 1, [], [])).toMatchObject({
+      tasksProgress: [{ id: 'task', complete: true }],
+      taskObjectivesProgress: [{ id: 'objective', complete: true, count: 2 }],
+      hideoutModulesProgress: [{ id: 'module', complete: true }],
+      hideoutPartsProgress: [{ id: 'part', complete: true, count: 3 }],
+    });
+  });
+  it('ignores non-record progress containers', () => {
+    const progress = {
+      ...baseProgress({}),
+      taskCompletions: [{ complete: true }],
+      taskObjectives: 'legacy',
+      hideoutModules: [{ complete: true }],
+      hideoutParts: [{ complete: true }],
+    } as unknown as UserProgressData;
+    expect(transformProgress(progress, 'user-1', 1, [], [])).toMatchObject({
+      tasksProgress: [],
+      taskObjectivesProgress: [],
+      hideoutModulesProgress: [],
+      hideoutPartsProgress: [],
+    });
+  });
+});
 describe('transformProgress invalidation', () => {
   it.each([
     [{ complete: false }, undefined],
@@ -29,6 +62,14 @@ describe('transformProgress invalidation', () => {
     const entry = result.tasksProgress[0];
     expect(entry.active).toBe(active);
     expect(Object.hasOwn(entry, 'active')).toBe(active !== undefined);
+  });
+  it('does not project a wrong-faction task as accepted', () => {
+    const progress = baseProgress({ faction: { active: true } });
+    progress.pmcFaction = 'USEC';
+    const tasks = [{ id: 'faction', name: 'BEAR only', factionName: 'BEAR', objectives: [] }];
+    expect(transformProgress(progress, 'user-1', 1, tasks, []).tasksProgress).toEqual([
+      { id: 'faction', complete: false, invalid: true, active: false },
+    ]);
   });
   it.each([
     { complete: true, failed: false },

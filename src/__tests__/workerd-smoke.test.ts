@@ -1,4 +1,5 @@
 import aliasFixture from '@tarkovtracker/progress-contracts/fixtures/task-id-aliases.json';
+import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAliases';
 import { fileURLToPath, URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHarness, type TestHarness } from 'wrangler';
@@ -45,7 +46,11 @@ const latchBeforeSettlement = (latch: Promise<void>, pending: Promise<unknown>[]
       );
     }
   });
-const createOutboundFetchMock = (requests: OutboundRequest[], unhandledUrls: string[]) =>
+const createOutboundFetchMock = (
+  requests: OutboundRequest[],
+  unhandledUrls: string[],
+  manifest: unknown = aliasFixture
+) =>
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(requestUrl(input));
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
@@ -77,7 +82,7 @@ const createOutboundFetchMock = (requests: OutboundRequest[], unhandledUrls: str
       return new Response(null, { status: 204 });
     }
     if (url.pathname === '/project/rest/v1/rpc/get_progress_task_id_aliases')
-      return jsonResponse(aliasFixture);
+      return jsonResponse(manifest);
     if (url.pathname === '/project/rest/v1/rpc/get_active_season_number') {
       return jsonResponse(1);
     }
@@ -121,13 +126,16 @@ const createOutboundFetchMock = (requests: OutboundRequest[], unhandledUrls: str
   });
 describe('api-gateway workerd smoke', () => {
   let harness: TestHarness | undefined;
-  const makeHarness = (enableAliases = false) =>
+  const makeHarness = (enableAliases = false, enableProgressRevision = false) =>
     createTestHarness({
       root: GATEWAY_ROOT,
       workers: [
         {
           configPath: './wrangler.toml',
-          ...(enableAliases ? { vars: { TASK_ID_ALIASES_ENABLED: 'true' } } : {}),
+          vars: {
+            TASK_ID_ALIASES_ENABLED: String(enableAliases),
+            PROGRESS_READ_REVISION_ENABLED: String(enableProgressRevision),
+          },
           secrets: {
             IP_HASH_SECRET: 'ip-hash-secret',
             SUPABASE_URL,
@@ -345,7 +353,124 @@ describe('api-gateway workerd smoke', () => {
       false
     );
   }, 30_000);
-  it('executes the Seasonal progress path with production configuration', async () => {
+  it('records client attribution for authenticated progress reads in real workerd', async () => {
+    if (!harness) throw new Error('Test harness did not start');
+    const unhandledUrls: string[] = [];
+    const outbound = createOutboundFetchMock([], unhandledUrls);
+    const activity: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestUrl(input).endsWith('/rpc/record_api_request_activity')) {
+        const body =
+          input instanceof Request
+            ? await input.clone().text()
+            : await new Response(init?.body).text();
+        activity.push(JSON.parse(body));
+      }
+      return outbound(input, init);
+    });
+    const cases = [
+      { origin: 'https://tarkov.dev', userAgent: 'Mozilla/5.0 Chrome/130.0', client: 'tarkov.dev' },
+      { origin: 'https://tarkov.dev.example.com', userAgent: 'Mozilla/5.0 Chrome/130.0', client: null },
+      { origin: undefined, userAgent: 'Mozilla/5.0 Chrome/130.0', client: null },
+      { origin: undefined, userAgent: 'RatScanner/4.1.0-beta.1', client: 'ratscanner' },
+    ];
+    for (const [index, { origin, userAgent, client }] of cases.entries()) {
+      const response = await harness.getWorker().fetch('https://api.tarkovtracker.org/progress', {
+        headers: {
+          Authorization: 'Bearer SZN_workerd_test',
+          'User-Agent': userAgent,
+          ...(origin ? { Origin: origin } : {}),
+        },
+      });
+      expect(response.status).toBe(200);
+      await response.json();
+      await vi.waitFor(() => {
+        expect(activity[index]).toMatchObject({
+          p_token_id: 'runtime-token',
+          p_endpoint: 'GET /progress',
+          p_client: client,
+          p_status: 200,
+          p_outcome: 'counted',
+        });
+      });
+    }
+    expect(activity).toHaveLength(cases.length);
+    expect(unhandledUrls).toEqual([]);
+  }, 30_000);
+  it('serves metadata-only 304s after quota checks and revalidates changed progress and edition', async () => {
+    if (!harness) throw new Error('Test harness did not start');
+    await harness.close();
+    harness = makeHarness(false, true);
+    await harness.listen();
+    const unhandledUrls: string[] = [];
+    const outbound = createOutboundFetchMock([], unhandledUrls);
+    const activity: Record<string, unknown>[] = [];
+    const readArgs: Record<string, unknown>[] = [];
+    let level = 7;
+    let edition = 1;
+    let revision = 'first';
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/rpc/read_api_progress') || url.endsWith('/rpc/record_api_request_activity')) {
+        const body = input instanceof Request
+          ? await input.clone().text()
+          : await new Response(init?.body).text();
+        const args = JSON.parse(body) as Record<string, unknown>;
+        if (url.endsWith('/rpc/read_api_progress')) {
+          readArgs.push(args);
+          const unchanged = args.p_known_revision === revision && args.p_known_game_edition === edition;
+          return jsonResponse({
+            revision, game_edition: edition, unchanged,
+            progress_data: unchanged ? null : { level, displayName: 'Runtime Smoke' },
+          });
+        }
+        activity.push(args);
+      }
+      if (url.includes('/user_game_mode_progress?') || url.includes('/user_progress?')) {
+        throw new Error('Revisioned reads must use the conditional RPC');
+      }
+      return outbound(input, init);
+    });
+    const read = (etag?: string) =>
+      harness!.getWorker().fetch('https://api.tarkovtracker.org/progress', {
+        headers: {
+          Authorization: 'Bearer SZN_workerd_test',
+          'User-Agent': 'RuntimeSmoke/1.0',
+          ...(etag ? { 'If-None-Match': etag } : {}),
+        },
+      });
+    const initial = await read();
+    expect(initial.status).toBe(200);
+    await expect(initial.json()).resolves.toMatchObject({ data: { playerLevel: 7, gameEdition: 1 } });
+    const etag = initial.headers.get('ETag')!;
+    expect(etag).toMatch(/^W\//);
+    const unchanged = await read(etag);
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get('ETag')).toBe(etag);
+    expect(unchanged.headers.get('Cache-Control')).toContain('private');
+    expect(Number(unchanged.headers.get('X-RateLimit-Remaining')))
+      .toBe(Number(initial.headers.get('X-RateLimit-Remaining')) - 1);
+    expect(await unchanged.text()).toBe('');
+    expect(readArgs).toEqual([
+      expect.objectContaining({ p_game_mode: 'seasonal', p_season_number: 1, p_known_revision: null }),
+      expect.objectContaining({ p_known_revision: 'first', p_known_game_edition: 1 }),
+    ]);
+    await vi.waitFor(() => expect(activity).toContainEqual(expect.objectContaining({
+      p_endpoint: 'GET /progress', p_status: 304, p_outcome: 'counted',
+    })));
+    level = 8;
+    revision = 'second';
+    const changed = await read(etag);
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get('ETag')).not.toBe(etag);
+    await expect(changed.json()).resolves.toMatchObject({ data: { playerLevel: 8 } });
+    edition = 2;
+    const changedEdition = await read(changed.headers.get('ETag')!);
+    expect(changedEdition.status).toBe(200);
+    await expect(changedEdition.json()).resolves.toMatchObject({ data: { gameEdition: 2 } });
+    expect(unhandledUrls).toEqual([]);
+  }, 30_000);
+  it('executes the Seasonal progress path with the revision flag off', async () => {
     if (!harness) throw new Error('Test harness did not start');
     const requests: OutboundRequest[] = [];
     const unhandledUrls: string[] = [];
@@ -374,6 +499,7 @@ describe('api-gateway workerd smoke', () => {
       meta: {
         self: 'runtime-user',
         gameMode: 'seasonal',
+        supportsTaskAcceptance: true,
       },
     });
     expect(requests).toContainEqual({
@@ -393,8 +519,42 @@ describe('api-gateway workerd smoke', () => {
       false
     );
   }, 30_000);
-  it('shares catalog I/O across requests after the initiating client disconnects', async () => {
+  it('reads Seasonal progress with task aliases enabled and an empty ledger', async () => {
     if (!harness) throw new Error('Test harness did not start');
+    await harness.close();
+    harness = makeHarness(true);
+    await harness.listen();
+    const requests: OutboundRequest[] = [];
+    const unhandledUrls: string[] = [];
+    vi.stubGlobal('fetch', createOutboundFetchMock(requests, unhandledUrls, emptyTaskIdAliases()));
+    const response = await harness.getWorker().fetch('https://api.tarkovtracker.org/progress', {
+      headers: { Authorization: 'Bearer SZN_workerd_test', 'User-Agent': 'RuntimeSmoke/1.0' },
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: { tasksProgress: [], taskObjectivesProgress: [], playerLevel: 7 },
+      meta: { self: 'runtime-user', gameMode: 'seasonal', supportsTaskAcceptance: true },
+    });
+    expect(requests).toContainEqual({
+      method: 'POST',
+      url: `${SUPABASE_URL}/rest/v1/rpc/get_progress_task_id_aliases`,
+    });
+    expect(unhandledUrls).toEqual([]);
+  }, 30_000);
+  it.each([
+    { resource: 'catalog', enableAliases: false, expectedLoads: 2 },
+    { resource: 'alias manifest', enableAliases: true, expectedLoads: 1 },
+  ])('shares $resource I/O across requests after the initiating client disconnects', async ({
+    enableAliases,
+    expectedLoads,
+  }) => {
+    if (!harness) throw new Error('Test harness did not start');
+    if (enableAliases) {
+      await harness.close();
+      harness = makeHarness(true);
+      await harness.listen();
+    }
     const requests: OutboundRequest[] = [];
     const unhandledUrls: string[] = [];
     const outbound = createOutboundFetchMock(requests, unhandledUrls);
@@ -402,18 +562,20 @@ describe('api-gateway workerd smoke', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let catalogRequests = 0;
-    // Tasks + hideout: the initiating request's shared catalog loads have reached upstream.
-    const catalogLoadsStarted = createCountLatch(2);
+    let sharedRequests = 0;
+    const sharedLoadsStarted = createCountLatch(expectedLoads);
     // Initiator + 8 followers have each issued their progress read upstream.
     const progressReadsStarted = createCountLatch(9);
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = requestUrl(input);
-        if (url.startsWith('https://json.tarkov.dev/')) {
-          catalogRequests++;
-          catalogLoadsStarted.arrive();
+        const shared = enableAliases
+          ? url.endsWith('/rpc/get_progress_task_id_aliases')
+          : url.startsWith('https://json.tarkov.dev/');
+        if (shared) {
+          sharedRequests++;
+          sharedLoadsStarted.arrive();
           await gate;
         }
         if (url.includes('/user_game_mode_progress?')) progressReadsStarted.arrive();
@@ -435,8 +597,8 @@ describe('api-gateway workerd smoke', () => {
     );
     const followers: Promise<unknown>[] = [];
     try {
-      // Both shared catalog loads are registered and held upstream before any follower exists.
-      await latchBeforeSettlement(catalogLoadsStarted.reached, [first]);
+      // The shared loads are registered and held upstream before any follower exists.
+      await latchBeforeSettlement(sharedLoadsStarted.reached, [first]);
       const others = Array.from({ length: 8 }, () =>
         harness!.getWorker().fetch('https://api.tarkovtracker.org/progress', { headers })
       );
@@ -444,8 +606,8 @@ describe('api-gateway workerd smoke', () => {
       // Every follower has passed auth and issued its progress read before the initiating
       // client disconnects.
       await latchBeforeSettlement(progressReadsStarted.reached, [first, ...others]);
-      // No follower started its own catalog load before the disconnect.
-      expect(catalogRequests).toBe(2);
+      // No follower started a duplicate shared load before the disconnect.
+      expect(sharedRequests).toBe(expectedLoads);
       controller.abort();
       expect(await cancellation).toBe('aborted');
       release();
@@ -457,10 +619,10 @@ describe('api-gateway workerd smoke', () => {
           meta: { gameMode: 'seasonal' },
         });
       }
-      expect(catalogRequests).toBe(2);
+      expect(sharedRequests).toBe(expectedLoads);
       expect(unhandledUrls).toEqual([]);
       expect(requests.some(({ url }) => url.includes('/rpc/get_progress_task_id_aliases'))).toBe(
-        false
+        enableAliases
       );
     } finally {
       release();

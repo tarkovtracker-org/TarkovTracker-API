@@ -137,6 +137,7 @@ export interface ProgressResponseData {
   pmcFaction: string;
 }
 export interface ProgressResponseMeta {
+  supportsTaskAcceptance?: boolean;
   self: string;
   gameMode: string;
 }

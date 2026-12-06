@@ -40,6 +40,11 @@ until its PR merges.
 Secrets live only in the Worker's secret store; `.env.example` lists names for local typing.
 Never commit values.
 
+`SUPABASE_URL` must use HTTPS and contain no URL credentials. The gateway preserves its path
+prefix, discards query strings and fragments from the configured URL, and never follows upstream
+redirects. Required Supabase requests have a 10-second deadline. Optional accounting, tier and
+display-name requests retain their 3-second deadlines, and alias-manifest reads retain 5 seconds.
+
 ## Before merging a deploying change
 
 - **Secrets.** If the change relies on a secret (for example `IP_HASH_SECRET` for non-null
@@ -111,7 +116,9 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
 1. Deploy the reviewed API change through the existing approved workflow first. Verify the active
    immutable version at 100%, `v1`, API/Pages bindings, normal authenticated read/write quota headers
    and a normal Pages limiter flow. Use designated test credentials and ordinary traffic; do not
-   deliberately exhaust quotas. Keep deployment/build changes frozen during each maintenance batch.
+   deliberately exhaust quotas. Both the maintenance service and every Durable Object check that
+   their executing version matches the expected UUID before accessing storage. A rollout can
+   interrupt cleanup while normal deployments continue.
 2. Use pinned Node/pnpm and `pnpm install --frozen-lockfile`. Provision an account-scoped
    `CLOUDFLARE_API_TOKEN` through the approved secret mechanism, never command arguments or chat.
    It must permit account details, Workers/DO metadata reads and the remote service-binding session
@@ -137,7 +144,7 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
    inputs and a temporary remote **service** binding to the named `LimiterMaintenance` entrypoint.
    No operator Worker is deployed or public maintenance route added. Direct remote DO proxies are
    unsupported by pinned Wrangler; do not substitute one or invoke normal limiter fetch as a probe.
-4. Review the aggregate receipt: `mode`, `listed`, `candidates`, `processed`, bounded
+4. Review the aggregate receipt: `version`, `mode`, `listed`, `candidates`, `processed`, bounded
    `category:status` counts and `nextCursor`. It contains no object IDs, state, users or IPs. `eligible`
    is a point-in-time classification, not a deletion approval or legacy-object count. After cleanup
    approval, apply to the same page start (omit `--cursor` for the first page):
@@ -146,19 +153,24 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
    node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 100 --apply
    ```
 
-   Apply repeats deployment/binding identity checks after listing; every object independently
-   reclassifies its current state under serialization with consumption and alarms. Active quotas,
-   unknown shapes and extra KV/SQL schema remain untouched. For a later separately reviewed bounded
-   page, add `--cursor '<previous-nextCursor>'` to both dry-run and apply. Never build an unlimited
-   pagination loop. Listing and storage reclamation are eventually observable; a cursor or a
+   Apply repeats deployment/binding identity checks after listing. The service processes up to four
+   unique objects together and waits for all of them before starting another group. Each object checks
+   the executing version, then reclassifies its current state under serialization with consumption
+   and alarms. Active quotas, unknown shapes and extra KV/SQL schema remain untouched.
+   For a later separately reviewed bounded page, add `--cursor '<previous-nextCursor>'` to both
+   dry-run and apply. Never build an unlimited pagination loop. Listing and storage reclamation
+   are eventually observable. A cursor or a
    `hasStoredData` flag is not proof of orphan status or a namespace total.
-5. A reported object error stops the batch immediately and returns a partial aggregate receipt with
-   nonzero exit status. Connection/readback/receipt errors also stop; no further objects are called.
+5. A reported object error stops further groups and returns a partial aggregate receipt for the
+   calls that were already in flight, with a nonzero exit status. Connection/readback/receipt errors
+   also stop. Treat an old Worker or Durable Object build during rollout as a failed batch.
    Transport failures can leave the last operation's outcome unknown and may produce no receipt.
    Retain the command error/output and any receipt, then rerun a bounded dry-run from the same
    **input** cursor before deciding on another apply. Do not
-   advance to `nextCursor` after an error or retry destructive batches blindly. Identity readbacks
-   are not atomic with RPC calls; the deployment freeze is part of the operational boundary.
+   advance to `nextCursor` after an error or retry destructive batches blindly. After a rollout,
+   verify the new build, namespace, and normal API/Pages behavior before dry-running the same input
+   cursor against the new UUID. Pages-only releases can proceed when the shared binding is intact
+   and the normal limiter flow still works.
    If proxy shutdown fails after a validated result, the receipt is still printed with
    `cleanupFailed: true` and a nonzero exit status; retain its deletion counts.
 6. After each batch, verify the deployed version and shared bindings again, ordinary API read/write
@@ -167,8 +179,19 @@ migration is needed: the normal DO fetch protocol and alarm behavior remain comp
    scope still unexamined in #16. Close only with operational evidence or an explicit evidence-backed
    disposition. This procedure cannot reconstruct exact legacy key names from opaque IDs.
 
-Stop further batches to roll back maintenance. A Worker code rollback removes the new RPC/service
-but **does not restore deleted DO storage**. `deleteAll()` deallocates the object's database; do not
+Before the parallel runner's first production release, time a dry run from the saved cursor using
+the prior serial runner. After release and version readback, run the 25-object canary at that same
+page start:
+
+   ```powershell
+node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 25 --cursor $savedCursor
+   ```
+
+Omit `--cursor $savedCursor` on the first page. After separate apply approval, add `--apply` to the same
+command. Compare elapsed time and confirm quota continuity and receipts before expanding the sweep.
+
+Stop further batches before rolling back the Worker. **Deleted DO storage cannot be restored by
+rolling back code.** `deleteAll()` deallocates the object's database; do not
 promise PITR after deletion. Any recovery needs separate approval and verified platform recovery
 capabilities and can overwrite quotas consumed since the restore point. The safety boundary is
 proof of expiry before deletion, not a reversible quota reset. No namespace migration or mass
@@ -181,14 +204,77 @@ Platform references: [storage deletion/PITR](https://developers.cloudflare.com/d
 Cloudflare's [workerd metadata source](https://github.com/cloudflare/workerd/blob/main/src/workerd/util/sqlite-metadata.h)
 identifies `_cf_METADATA` as platform alarm metadata, not application state.
 
+### One-time hosted continuation for issue #16
+
+The manually dispatched `Finish issue 16 limiter cleanup` workflow runs a canary of at most 25
+objects, followed by at most seven serial 4½-hour slices. Use the protected
+`issue-16-maintenance` environment, restricted to `main`, with
+the approved account-scoped, expiring `CLOUDFLARE_API_TOKEN` and a fresh 32-byte random base64url
+`LIM_SWEEP_KEY`. Confirm the local operator has stopped with a verified checkpoint and no pending
+apply before sealing it with `node scripts/limiter-sweep/job.mjs seal-initial <input> <output>`.
+Generate the key once, install it as the environment secret, and provide it through `LIM_SWEEP_KEY`
+only to the local sealing process. If a recovery copy is needed, store `LIM_SWEEP_KEY` outside the
+checkout in an approved operating-system credential store, such as Windows DPAPI for the current
+user, and remove it when finished. Set `GITHUB_RUN_NUMBER` for the sealing process to the next
+dispatch number for this workflow.
+Pass the sealed file contents as the dispatch input. A handoff prepared for an earlier run number
+cannot be consumed by a later queued run.
+GitHub's run retry buttons are intentionally no-ops for cleanup. Use a new manual dispatch with a
+reviewed handoff for its new run number.
+
+Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
+before each apply, and checks API and Pages health before advancing. Each verification requires
+successful authenticated reads and writes in the preceding 30 minutes. This allows quiet batches
+to use recent continuity evidence. API 5xx, quota and abuse errors are checked separately in the
+post-apply window, capped at five minutes, with live API and Pages probes and deployment checks.
+A partial apply fails the canary. During later slices a verified partial receipt can be accounted for once at the same
+cursor, with a new successful dry run and fresh deployment checks before any further apply.
+Slices pass only encrypted
+checkpoints to their next job in the same run. The inspected total counts completed pages so
+partial inspections that are repeated at the same cursor are counted once. Confirmed partial
+deletions are included in the deleted total.
+
+A failed or canceled slice stops the chain. Check the encrypted receipts for the last attempted
+page. If its apply remains pending, use `node scripts/limiter-sweep/job.mjs review-pending
+<checkpoint.sealed> <prior-run-id>` with the original key and a temporary Cloudflare credential.
+This dry-runs the same input cursor. Review that evidence before authorizing another apply. A
+clean, incomplete checkpoint can be prepared for a new dispatch with `node
+scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
+key and the next run number. If the checkpoint contains a retained apply receipt, `recover-recorded`
+with the same arguments checks it against the saved dry run, verifies production health, and reseals
+without a new apply if the recovered cursor has more pages. A terminal recovery prints summary
+evidence without producing a continuation. Review any proxy cleanup failure before using this command. For a missing
+apply receipt, `accept-unknown-apply` requires an explicit operator decision. It checks the same
+page read-only, preserves the input cursor, and increments the unreceipted-apply total without
+estimating how many records the interrupted apply deleted.
+
+If a forcibly terminated runner has no final artifact, use the last
+available verified slice artifact as the earliest possible input cursor. Run `node
+scripts/limiter-sweep/job.mjs review-checkpoint <checkpoint.sealed> <prior-run-id>` against that
+cursor and review the potentially replayed range before continuing. Preserve the uncertainty about
+deletions for which the interrupted runner supplied no receipt.
+
+A terminal cursor verified by a successful slice allows the workflow to close #16. Revoke the
+Cloudflare token and remove both environment secrets once the run and its receipts are reviewed.
+
+## Conditional solo progress rollout
+
+The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's
+`read_api_progress` RPC and revision trigger. Compare warm conditional reads and full reads by
+mode and payload size, and monitor latency and errors. Set the flag back to `false` to restore
+the previous read path.
+
 ## Task identity rollout (#1302)
 
-`TASK_ID_ALIASES_ENABLED` defaults to `false` so this Worker can deploy before the new RPC.
-Ship Tracker's `get_progress_task_id_aliases()` service-role-only RPC and progress-table triggers,
-then the reviewed `0.1.4` contracts release and Tracker consumers, before enabling this flag.
-Keep aliases empty until all deployed consumers handle canonical IDs. Publish an activated overlay
-manifest and matching catalog definitions with a matching forward SQL manifest migration; wait out
-metadata caches and verify all three modes before retiring placeholder definitions. Keep every
-activated alias permanently. Do not roll back to a consumer that cannot read canonical IDs after
-cutover; disable new writes and restore a compatible consumer instead. No bulk rewrite is part of
-this rollout. See TarkovTracker #1302 and overlay #530 for the coordinated release checklist.
+The production Worker configuration sets `TASK_ID_ALIASES_ENABLED` to `true`. A deployment
+with this flag enabled requires Tracker's service-role-only `get_progress_task_id_aliases()` RPC,
+its progress-table triggers, the immutable `v0.2.0` progress contracts, and the compatible Tracker
+consumers. Check the live RPC and its permissions before enabling the flag in another environment.
+
+Start with an empty ledger and smoke-test authenticated progress reads on the active Worker. In a
+coordinated cutover, deploy the forward SQL manifest migration, publish the matching overlay and
+catalog definitions, and refresh metadata caches. Verify the exact ledger in all three modes,
+then check a retired-ID write and a fresh canonical read. Keep every activated alias permanently.
+If recovery is needed, disable new writes and restore a compatible consumer. The rollout requires
+no bulk rewrite. See [Tracker #1302](https://github.com/tarkovtracker-org/TarkovTracker/issues/1302)
+for the coordinated release checklist.

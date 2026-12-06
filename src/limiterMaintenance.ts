@@ -5,6 +5,23 @@ export type LimiterStateInspection = {
   category: LimiterStateCategory;
   status: 'active' | 'expired' | 'unknown';
 };
+export type LimiterMaintenanceOptions = {
+  expectedVersion: string;
+  apply?: boolean;
+};
+const VERSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+export function assertMaintenanceVersion(
+  options: LimiterMaintenanceOptions,
+  currentVersion: string | undefined
+): void {
+  if (
+    !options || typeof options !== 'object' || Array.isArray(options) ||
+    Object.keys(options).some((key) => key !== 'apply' && key !== 'expectedVersion') ||
+    typeof options.expectedVersion !== 'string' || !VERSION_ID.test(options.expectedVersion) ||
+    (options.apply !== undefined && typeof options.apply !== 'boolean')
+  ) throw new TypeError('Invalid maintenance options');
+  if (options.expectedVersion !== currentVersion) throw new Error('Maintenance version mismatch');
+}
 const COMMON_KEYS = ['count', 'resetAt', 'windowSec', 'ephemeral'];
 function nonnegativeFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
