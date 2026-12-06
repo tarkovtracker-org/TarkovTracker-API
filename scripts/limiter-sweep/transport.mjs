@@ -65,15 +65,17 @@ export function createTransport({ account, namespace, version }, token, { reques
     const from = Math.max(to - 5 * 60_000, Date.parse(start));
     if (!Number.isFinite(from)) throw new Error('Invalid verification window');
     if (to - from < 5000) return null;
-    const aggregate = (suffix, extra, groupBys) => provider('/workers/observability/telemetry/query', {
+    const aggregate = (suffix, extra, groupBys, since = from) => provider('/workers/observability/telemetry/query', {
       queryId: 'limiter16-operator-' + suffix, dry: true, view: 'calculations', ignoreSeries: true,
-      timeframe: { from, to }, parameters: {
+      timeframe: { from: since, to }, parameters: {
         filters: [workerService, ...extra], filterCombination: 'and', groupBys,
         calculations: [{ operator: 'count', alias: 'events' }],
       },
     });
     const result = await Promise.all([
-      aggregate('requests', [authenticatedRoute], [method, status]),
+      // Traffic can be sparse. Use recent authenticated successes for continuity,
+      // while keeping failure checks in the independent post-apply window.
+      aggregate('requests', [authenticatedRoute], [method, status], to - 30 * 60_000),
       aggregate('failures', [{ key: status.value, operation: 'gte', type: 'number', value: 500 },
         { key: status.value, operation: 'lt', type: 'number', value: 600 }], []),
       aggregate('quota', [{ key: 'event', operation: 'eq', type: 'string', value: 'daily_quota_unavailable' }], []),
@@ -123,7 +125,7 @@ export function createTransport({ account, namespace, version }, token, { reques
       }
       await wait(10000);
     }
-    throw new Error('The verification window did not contain ordinary API reads and writes');
+    throw new Error('The 30-minute verification window did not contain authenticated API reads and writes');
   }
   function maintain({ mode, cursor, limit }) {
     const args = ['scripts/limiter-maintenance.mjs', '--account', account, '--namespace', namespace,
