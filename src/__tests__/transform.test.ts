@@ -51,6 +51,27 @@ describe('transformProgress legacy data', () => {
 });
 describe('transformProgress invalidation', () => {
   it.each([
+    [{ complete: false }, undefined],
+    [{ complete: false, active: false }, false],
+    [{ complete: false, active: true }, true],
+    [{ complete: true, active: true }, false],
+    [{ failed: true, active: true }, false],
+    [{ complete: true, failed: true, active: true }, false],
+  ] as const)('projects explicit acceptance with terminal precedence (%j)', (completion, active) => {
+    const result = transformProgress(baseProgress({ root: completion }), 'user-1', 1, [], []);
+    const entry = result.tasksProgress[0];
+    expect(entry.active).toBe(active);
+    expect(Object.hasOwn(entry, 'active')).toBe(active !== undefined);
+  });
+  it('does not project a wrong-faction task as accepted', () => {
+    const progress = baseProgress({ faction: { active: true } });
+    progress.pmcFaction = 'USEC';
+    const tasks = [{ id: 'faction', name: 'BEAR only', factionName: 'BEAR', objectives: [] }];
+    expect(transformProgress(progress, 'user-1', 1, tasks, []).tasksProgress).toEqual([
+      { id: 'faction', complete: false, invalid: true, active: false },
+    ]);
+  });
+  it.each([
     { complete: true, failed: false },
     { complete: false, failed: true },
     { complete: true, failed: true },
@@ -72,6 +93,7 @@ describe('transformProgress invalidation', () => {
       expect(entryFor(result.tasksProgress, id)).toEqual({
         id,
         complete: completion.complete && !completion.failed,
+        active: false,
         ...(completion.failed ? { failed: true } : {}),
       });
     }

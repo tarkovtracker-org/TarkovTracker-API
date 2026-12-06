@@ -499,6 +499,7 @@ describe('api-gateway workerd smoke', () => {
       meta: {
         self: 'runtime-user',
         gameMode: 'seasonal',
+        supportsTaskAcceptance: true,
       },
     });
     expect(requests).toContainEqual({
@@ -533,7 +534,7 @@ describe('api-gateway workerd smoke', () => {
     await expect(response.json()).resolves.toMatchObject({
       success: true,
       data: { tasksProgress: [], taskObjectivesProgress: [], playerLevel: 7 },
-      meta: { self: 'runtime-user', gameMode: 'seasonal' },
+      meta: { self: 'runtime-user', gameMode: 'seasonal', supportsTaskAcceptance: true },
     });
     expect(requests).toContainEqual({
       method: 'POST',

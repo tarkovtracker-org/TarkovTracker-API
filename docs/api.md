@@ -61,6 +61,21 @@ API token activity uses the reported User-Agent product as the client label. Bro
 the exact origin `https://tarkov.dev` appear as `tarkov.dev`. The label is for activity reporting
 only.
 
+## Task acceptance and writes
+
+Single and batch task updates accept `active`, `completed`, `failed` and `uncompleted`.
+`active` means explicitly accepted, with `complete: false` and `failed: false`. Completed and failed
+writes clear acceptance, as does `uncompleted`. Only requested task IDs are persisted; dependency
+changes never reset or accept successors. Task writes validate IDs against the mode catalog and
+enabled identity manifest before persisting the requested state; they do not evaluate dependencies.
+
+Progress reads expose optional `active`. Explicit acceptance is returned as true only for unfinished,
+nonfailed, valid tasks. Terminal and invalid records return false even if stored flags conflict. Unfinished
+legacy records with no `active` field omit it, preserving unknown acceptance instead of inventing it.
+The `/progress` and `/team/progress` endpoints apply the same projection. Personal progress includes
+`meta.supportsTaskAcceptance: true` even with no task rows. Idempotent writes
+refresh the requested record timestamp without creating a new `lastApiUpdate` notification.
+
 ## Rate limits
 
 Daily quotas are per account (not per token), reset at 00:00 UTC, and count authenticated
