@@ -4,7 +4,8 @@ import { createTransport } from './transport.mjs';
 const state = { account: 'account', namespace: 'namespace', version: 'version' };
 const method = '$workers.event.request.method';
 const status = '$workers.event.response.status';
-function providerFixture({ boundNamespace = state.namespace, abuseErrors = 0, pagesIds = ['pages'], recentFailure = 0, trafficAt } = {}) {
+function providerFixture({ boundNamespace = state.namespace, abuseErrors = 0, pagesIds = ['pages'], recentFailure = 0,
+  readsAt, writesAt } = {}) {
   let pagesReads = 0;
   return async (url, settings) => {
     const address = new URL(url);
@@ -33,8 +34,10 @@ function providerFixture({ boundNamespace = state.namespace, abuseErrors = 0, pa
         assert.ok(!pattern.test('https://api.tarkovtracker.org/health'));
       }
       const row = (verb) => ({ group: [{ key: method, value: verb }, { key: status, value: 200 }], value: 1 });
-      const trafficInWindow = trafficAt === undefined || (query.timeframe.from <= trafficAt && trafficAt <= query.timeframe.to);
-      const aggregates = query.queryId.endsWith('requests') ? (trafficInWindow ? [row('GET'), row('POST')] : [])
+      const inWindow = (at) => at === undefined || (query.timeframe.from <= at && at <= query.timeframe.to);
+      const aggregates = query.queryId.endsWith('requests') ? [
+        ...(inWindow(readsAt) ? [row('GET')] : []), ...(inWindow(writesAt) ? [row('POST')] : []),
+      ]
         : query.queryId.endsWith('abuse') ? [{ value: abuseErrors }]
           : query.queryId.endsWith('failures') ? [{ value: recentFailure }] : [];
       result = { calculations: [{ aggregates }] };
@@ -55,13 +58,14 @@ test('checks the Page namespace and stops when telemetry reports abuse-gate erro
 });
 test('quiet batches use recent authenticated traffic while still rejecting post-batch errors', async () => {
   const start = new Date(Date.now() - 20_000).toISOString();
-  const trafficAt = Date.now() - 10 * 60_000;
+  const readsAt = Date.now() - 10_000;
+  const writesAt = Date.now() - 10 * 60_000;
   const wait = async () => {};
-  const healthy = createTransport(state, 'operator', { request: providerFixture({ trafficAt }), wait });
-  assert.equal((await healthy.verify(start)).reads, 1);
-  const failing = createTransport(state, 'operator', { request: providerFixture({ trafficAt, recentFailure: 3 }), wait });
+  const healthy = createTransport(state, 'operator', { request: providerFixture({ readsAt, writesAt }), wait });
+  assert.equal((await healthy.verify(start)).writes, 1);
+  const failing = createTransport(state, 'operator', { request: providerFixture({ readsAt, writesAt, recentFailure: 3 }), wait });
   await assert.rejects(failing.verify(start), /limiter failures/);
-  const stale = createTransport(state, 'operator', { request: providerFixture({ trafficAt: Date.now() - 31 * 60_000 }), wait });
+  const stale = createTransport(state, 'operator', { request: providerFixture({ readsAt, writesAt: Date.now() - 31 * 60_000 }), wait });
   await assert.rejects(stale.verify(start), /verification window/);
 });
 test('retains timeout facts without publishing subprocess output', () => {

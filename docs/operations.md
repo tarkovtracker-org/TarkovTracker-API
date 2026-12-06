@@ -227,8 +227,7 @@ before each apply, and checks API and Pages health before advancing. Each verifi
 successful authenticated reads and writes in the preceding 30 minutes. This allows quiet batches
 to use recent continuity evidence. API 5xx, quota and abuse errors are checked separately in the
 post-apply window, capped at five minutes, with live API and Pages probes and deployment checks.
-A partial apply fails the
-canary. During later slices a verified partial receipt can be accounted for once at the same
+A partial apply fails the canary. During later slices a verified partial receipt can be accounted for once at the same
 cursor, with a new successful dry run and fresh deployment checks before any further apply.
 Slices pass only encrypted
 checkpoints to their next job in the same run. The inspected total counts completed pages so
