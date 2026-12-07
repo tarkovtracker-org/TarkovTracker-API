@@ -1,0 +1,88 @@
+import type { Env, GameMode, ProgressResponseTask, UserProgressData } from '../types';
+const TRACKER_ENDPOINT = 'https://tarkovtracker.org/_internal/map-quest-availability';
+const MAX_BODY_BYTES = 1024 * 1024;
+const TRACKER_TIMEOUT_MS = 2000;
+const MAX_ACTIVE_IDS = 4000;
+const MAX_AVAILABILITY_RESPONSE_BYTES = 1024 * 1024;
+async function readAvailabilityIds(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  try {
+    if (!response.ok) return null;
+    const decoder = new TextDecoder();
+    let size = 0;
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done)
+        return (JSON.parse(text + decoder.decode()) as { activeTaskIds?: unknown } | null)
+          ?.activeTaskIds;
+      size += value.byteLength;
+      if (size > MAX_AVAILABILITY_RESPONSE_BYTES) return null;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+export async function fetchMapAvailableTaskIds(
+  env: Env,
+  userId: string,
+  mode: GameMode,
+  gameEdition: number,
+  progressData: UserProgressData | null
+): Promise<Set<string> | null> {
+  const token = env.MAP_AVAILABILITY_SERVICE_TOKEN;
+  if (!token) return null;
+  const progress = progressData as (UserProgressData & { storyChapters?: unknown }) | null;
+  const body = JSON.stringify({
+    userId,
+    mode,
+    gameEdition,
+    progress: {
+      level: progress?.level,
+      pmcFaction: progress?.pmcFaction,
+      taskCompletions: progress?.taskCompletions,
+      taskAvailability: progress?.taskAvailability,
+      traders: progress?.traders,
+      prestigeLevel: progress?.prestigeLevel,
+      storyChapters: progress?.storyChapters,
+    },
+  });
+  if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) return null;
+  try {
+    const response = await fetch(TRACKER_ENDPOINT, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(TRACKER_TIMEOUT_MS),
+    });
+    const ids = await readAvailabilityIds(response);
+    if (
+      !Array.isArray(ids) ||
+      ids.length > MAX_ACTIVE_IDS ||
+      !ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)
+    )
+      return null;
+    return new Set(ids);
+  } catch {
+    return null;
+  }
+}
+export function mapTaskProgress(
+  rows: ProgressResponseTask[],
+  available: ReadonlySet<string> | null
+): ProgressResponseTask[] {
+  const remaining = new Set(available);
+  const tasks = rows.map(({ active: _, ...row }) => {
+    const availableOnMap = remaining.delete(row.id);
+    if (!availableOnMap || row.complete || row.failed) return row;
+    // The Tracker evaluator owns map availability, including patched failure rules.
+    const { invalid: _invalid, ...task } = row;
+    return { ...task, active: true };
+  });
+  for (const id of remaining) tasks.push({ id, complete: false, active: true });
+  return tasks;
+}

@@ -12,6 +12,7 @@ import { hasMaterializedProgress } from '@tarkovtracker/progress-contracts/modeP
 import { getTasks, getHideoutStations } from '../services/tarkov';
 import { etagMatches, prepareReadRepresentation } from '../responses';
 import type { ReadRepresentation, UnchangedRead } from '../responses';
+import { fetchMapAvailableTaskIds, mapTaskProgress } from '../services/map-availability';
 import { readApiProgress } from '../services/read-api-progress';
 import {
   discardSupabaseBody,
@@ -222,16 +223,26 @@ function hasStoredDisplayName(progress: UserProgressModeRow['progress_data']): b
   const name = progress?.displayName;
   return typeof name === 'string' && name.trim().length > 0;
 }
-function buildProgressRead(
+async function buildProgressRead(
   rawProgress: UserProgressModeRow['progress_data'],
   userId: string,
   gameMode: GameMode,
-  { aliases, gameEdition, tasks, hideout, fallbackDisplayName }: ProgressViewInputs
+  { aliases, gameEdition, tasks, hideout, fallbackDisplayName }: ProgressViewInputs,
+  env: Env
 ): Promise<ReadRepresentation> {
   const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
+  const available = await fetchMapAvailableTaskIds(env, userId, gameMode, gameEdition, progressData);
+  const data = transformProgress(
+    progressData,
+    userId,
+    gameEdition,
+    tasks,
+    hideout,
+    fallbackDisplayName
+  );
   return prepareReadRepresentation({
-    data: transformProgress(progressData, userId, gameEdition, tasks, hideout, fallbackDisplayName),
-    meta: { self: userId, gameMode, supportsTaskAcceptance: true },
+    data: { ...data, tasksProgress: mapTaskProgress(data.tasksProgress, available) },
+    meta: { self: userId, taskAvailability: available ? 'tracker' : 'unavailable' },
   });
 }
 /** Build the private representation for GET /progress. */
@@ -244,7 +255,7 @@ export async function handleGetProgress(
   const season = await getGameModeSeasonNumber(env, gameMode);
   const { modeText, gameEdition } = await fetchProgressRowPair(env, userId, gameMode, season);
   const key = JSON.stringify([env.SUPABASE_URL, userId, gameMode, season]);
-  const previous = progressReads.get(key);
+  const previous = env.MAP_AVAILABILITY_SERVICE_TOKEN ? undefined : progressReads.get(key);
   const matchingRow = previous?.modeText === modeText ? previous : undefined;
   const parsed = matchingRow ? undefined : parseProgressRead(modeText);
   // Task identity reconciliation only rewrites task-keyed fields.
@@ -263,8 +274,9 @@ export async function handleGetProgress(
     return matchingRow.representation;
   }
   const rawProgress = parsed === undefined ? parseProgressRead(modeText) : parsed;
-  const representation = await buildProgressRead(rawProgress, userId, gameMode, inputs);
-  rememberProgressRead(key, { ...inputs, hasDisplayName, representation });
+  const representation = await buildProgressRead(rawProgress, userId, gameMode, inputs, env);
+  if (!env.MAP_AVAILABILITY_SERVICE_TOKEN)
+    rememberProgressRead(key, { ...inputs, hasDisplayName, representation });
   return representation;
 }
 type ProgressValidator = ProgressViewInputs & {
@@ -290,7 +302,8 @@ export async function handleRevisionedGetProgress(
   const { user_id: userId, game_mode: gameMode } = token;
   const season = await getGameModeSeasonNumber(env, gameMode);
   const key = JSON.stringify([env.SUPABASE_URL, userId, gameMode, season]);
-  const previous = progressValidators.get(key);
+  // The progress revision cannot track changes to gates or preferences on the Tracker server.
+  const previous = env.MAP_AVAILABILITY_SERVICE_TOKEN ? undefined : progressValidators.get(key);
   const [aliases, tasks, hideout] = await Promise.all([
     getTaskIdAliases(env, gameMode),
     getTasks(gameMode),
@@ -320,8 +333,8 @@ export async function handleRevisionedGetProgress(
       ? await getUserDisplayName(env, userId)
       : candidateName;
   const inputs = { ...catalog, gameEdition: snapshot.game_edition, fallbackDisplayName };
-  const representation = await buildProgressRead(rawProgress, userId, gameMode, inputs);
-  if (snapshot.revision) {
+  const representation = await buildProgressRead(rawProgress, userId, gameMode, inputs, env);
+  if (snapshot.revision && !env.MAP_AVAILABILITY_SERVICE_TOKEN) {
     rememberProgressValidator(key, {
       ...inputs,
       revision: snapshot.revision,

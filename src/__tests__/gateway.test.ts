@@ -1876,8 +1876,9 @@ describe('api-gateway', () => {
       vi.stubGlobal('fetch', fetchMock);
       const res = await worker.fetch(progressRequest(mode), BASE_ENV);
       expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ meta: { supportsTaskAcceptance: true, gameMode: mode } });
-    const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
+      const body = (await res.json()) as { meta: unknown };
+      expect(body.meta).toEqual({ self: 'user-1', taskAvailability: 'unavailable' });
+      const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
       expect(requestUrl?.searchParams.get('game_mode')).toBe(`eq.${mode}`);
       expect(requestUrl?.searchParams.get('season_number')).toBe(`eq.${expectedSeason}`);
       expect(requestUrl?.searchParams.get('select')).toBe('user_id,progress_data');
@@ -2307,6 +2308,78 @@ describe('api-gateway', () => {
       `task-${i}`,
       { complete: true, failed: false, timestamp: 1 },
     ])
+  );
+  it.each([false, true])(
+    'projects Tracker availability in standard progress (revisioned: %s)',
+    async (revisioned) => {
+      const progress = {
+        level: 10,
+        taskCompletions: {
+          recorded: { complete: false, active: true },
+          finished: { complete: true },
+        },
+      };
+      const fallbackFetch = createBaseFetchMock({
+        permissions: ['GP'],
+        userProgress: { user_id: 'user-1', pvp_data: progress },
+      });
+      const projection = vi.fn()
+        .mockResolvedValueOnce(jsonResponse({ activeTaskIds: ['eligible'] }))
+        .mockResolvedValueOnce(jsonResponse({ activeTaskIds: [] }))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/_internal/map-quest-availability')) return projection();
+        if (String(input).endsWith('/rest/v1/rpc/read_api_progress')) {
+          return jsonResponse({
+            revision: 'fixture-revision',
+            unchanged: Boolean(JSON.parse(String(init?.body)).p_known_revision),
+            game_edition: 1,
+            progress_data: progress,
+          });
+        }
+        return fallbackFetch(input, init);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const env = {
+        ...BASE_ENV,
+        MAP_AVAILABILITY_SERVICE_TOKEN: 'fixture-token',
+        PROGRESS_READ_REVISION_ENABLED: String(revisioned),
+      };
+      const response = await worker.fetch(progressRequest(), env);
+      expect(response.status).toBe(200);
+      const projected = (await response.json()) as {
+        meta: { taskAvailability: string };
+        data: { tasksProgress: unknown[] };
+      };
+      expect(projected.meta).toEqual({ self: 'user-1', taskAvailability: 'tracker' });
+      expect(projected.data.tasksProgress).toEqual([
+        { id: 'recorded', complete: false },
+        { id: 'finished', complete: true },
+        { id: 'eligible', complete: false, active: true },
+      ]);
+      const second = await worker.fetch(
+        progressRequest('pvp', { 'If-None-Match': response.headers.get('ETag')! }),
+        env
+      );
+      expect(second.status).toBe(200);
+      expect(second.headers.get('ETag')).not.toBe(response.headers.get('ETag'));
+      expect(await second.json()).toMatchObject({
+        meta: { taskAvailability: 'tracker' },
+        data: { tasksProgress: [{ id: 'recorded', complete: false }, { id: 'finished', complete: true }] },
+      });
+      const outage = await worker.fetch(progressRequest(), env);
+      expect(outage.status).toBe(200);
+      const saved = (await outage.json()) as {
+        meta: { taskAvailability: string };
+        data: { tasksProgress: Array<{ active?: boolean }> };
+      };
+      expect(saved.meta.taskAvailability).toBe('unavailable');
+      expect(saved.data.tasksProgress).toEqual([
+        { id: 'recorded', complete: false },
+        { id: 'finished', complete: true },
+      ]);
+      expect(projection).toHaveBeenCalledTimes(3);
+    }
   );
   it('sets ETag, private Cache-Control, and Vary on GET /progress', async () => {
     vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'] }));

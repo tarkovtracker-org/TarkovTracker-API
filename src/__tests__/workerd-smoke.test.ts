@@ -126,7 +126,11 @@ const createOutboundFetchMock = (
   });
 describe('api-gateway workerd smoke', () => {
   let harness: TestHarness | undefined;
-  const makeHarness = (enableAliases = false, enableProgressRevision = false) =>
+  const makeHarness = (
+    enableAliases = false,
+    enableProgressRevision = false,
+    availabilityToken?: string
+  ) =>
     createTestHarness({
       root: GATEWAY_ROOT,
       workers: [
@@ -138,6 +142,7 @@ describe('api-gateway workerd smoke', () => {
           },
           secrets: {
             IP_HASH_SECRET: 'ip-hash-secret',
+            ...(availabilityToken ? { MAP_AVAILABILITY_SERVICE_TOKEN: availabilityToken } : {}),
             SUPABASE_URL,
             SUPABASE_ANON_KEY: 'anon-key',
             SUPABASE_SERVICE_ROLE_KEY: 'service-key',
@@ -498,8 +503,7 @@ describe('api-gateway workerd smoke', () => {
       },
       meta: {
         self: 'runtime-user',
-        gameMode: 'seasonal',
-        supportsTaskAcceptance: true,
+        taskAvailability: 'unavailable',
       },
     });
     expect(requests).toContainEqual({
@@ -519,6 +523,44 @@ describe('api-gateway workerd smoke', () => {
       false
     );
   }, 30_000);
+  it('reads Seasonal availability from Tracker on standard progress in workerd', async () => {
+    if (!harness) throw new Error('Test harness did not start');
+    await harness.close();
+    harness = makeHarness(false, false, 'runtime-availability');
+    await harness.listen();
+    const requests: OutboundRequest[] = [];
+    const unhandledUrls: string[] = [];
+    const trackerRequests: Array<{ authorization: string | null; body: unknown }> = [];
+    const upstream = createOutboundFetchMock(requests, unhandledUrls);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestUrl(input) === 'https://tarkovtracker.org/_internal/map-quest-availability') {
+        const authorization = input instanceof Request
+          ? input.headers.get('Authorization')
+          : new Headers(init?.headers).get('Authorization');
+        const text = input instanceof Request
+          ? await input.clone().text()
+          : await new Response(init?.body).text();
+        trackerRequests.push({ authorization, body: JSON.parse(text) });
+        return jsonResponse({ activeTaskIds: ['seasonal-available'] });
+      }
+      return upstream(input, init);
+    });
+    const response = await harness.getWorker().fetch('https://api.tarkovtracker.org/progress', {
+      headers: { Authorization: 'Bearer SZN_workerd_test', 'User-Agent': 'RuntimeSmoke/1.0' },
+    });
+    expect(response.status).toBe(200);
+    expect(trackerRequests).toMatchObject([
+      {
+        authorization: 'Bearer runtime-availability',
+        body: { mode: 'seasonal', gameEdition: 1, progress: { level: 7 } },
+      },
+    ]);
+    expect(unhandledUrls).toEqual([]);
+    await expect(response.json()).resolves.toMatchObject({
+      data: { tasksProgress: [{ id: 'seasonal-available', complete: false, active: true }] },
+      meta: { self: 'runtime-user', taskAvailability: 'tracker' },
+    });
+  }, 30_000);
   it('reads Seasonal progress with task aliases enabled and an empty ledger', async () => {
     if (!harness) throw new Error('Test harness did not start');
     await harness.close();
@@ -534,7 +576,7 @@ describe('api-gateway workerd smoke', () => {
     await expect(response.json()).resolves.toMatchObject({
       success: true,
       data: { tasksProgress: [], taskObjectivesProgress: [], playerLevel: 7 },
-      meta: { self: 'runtime-user', gameMode: 'seasonal', supportsTaskAcceptance: true },
+      meta: { self: 'runtime-user', taskAvailability: 'unavailable' },
     });
     expect(requests).toContainEqual({
       method: 'POST',
@@ -616,7 +658,7 @@ describe('api-gateway workerd smoke', () => {
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({
           success: true,
-          meta: { gameMode: 'seasonal' },
+          meta: { self: 'runtime-user', taskAvailability: 'unavailable' },
         });
       }
       expect(sharedRequests).toBe(expectedLoads);

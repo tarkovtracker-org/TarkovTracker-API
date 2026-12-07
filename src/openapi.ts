@@ -389,7 +389,7 @@ export const OPENAPI_SPEC = {
           active: {
             type: 'boolean',
             description:
-              'Explicit acceptance state. Omitted on legacy records where acceptance is unknown.',
+              'Personal progress includes true only for Tracker-available quests. Team progress reports recorded acceptance.',
           },
           failed: { type: 'boolean' },
           invalid: { type: 'boolean' },
@@ -445,13 +445,13 @@ export const OPENAPI_SPEC = {
         type: 'object',
         properties: {
           self: { type: 'string' },
-          gameMode: { $ref: '#/components/schemas/GameMode' },
-          supportsTaskAcceptance: {
-            type: 'boolean',
-            description: 'The server supports explicit task acceptance on reads and writes.',
+          taskAvailability: {
+            type: 'string',
+            enum: ['tracker', 'unavailable'],
+            description: 'Indicates whether personal task availability was evaluated by Tracker.',
           },
         },
-        required: ['self', 'gameMode'],
+        required: ['self', 'taskAvailability'],
       },
       TeamProgressMeta: {
         type: 'object',
@@ -523,7 +523,7 @@ export const OPENAPI_SPEC = {
               gameEdition: 1,
               pmcFaction: 'USEC',
             },
-            meta: { self: 'user-uuid', gameMode: 'pvp', supportsTaskAcceptance: true },
+            meta: { self: 'user-uuid', taskAvailability: 'tracker' },
           },
         ],
       },

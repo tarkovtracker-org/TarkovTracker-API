@@ -137,9 +137,8 @@ export interface ProgressResponseData {
   pmcFaction: string;
 }
 export interface ProgressResponseMeta {
-  supportsTaskAcceptance?: boolean;
+  taskAvailability: 'tracker' | 'unavailable';
   self: string;
-  gameMode: string;
 }
 export interface ProgressResponse {
   data: ProgressResponseData;
