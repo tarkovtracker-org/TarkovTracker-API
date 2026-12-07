@@ -4,6 +4,7 @@ import { authenticateAndRateLimit, type QuotaDecision } from './authentication';
 import { recordRequestActivity, type ActivityEndpoint } from './services/request-activity';
 import {
   handleGetProgress,
+  handleGetMapProgress,
   handleRevisionedGetProgress,
   handleUpdateLevel,
   handleUpdateObjective,
@@ -27,7 +28,7 @@ import {
 } from './responses';
 import { INBOUND_USER_AGENT_MIN_LENGTH, normalizeInboundUserAgent } from './utils/userAgent';
 import { isProgressId, MAX_TASK_UPDATES, ProgressInputError } from './utils/progress-input';
-import type { BatchTaskUpdate, Env, Permission, TaskState } from './types';
+import type { ApiToken, BatchTaskUpdate, Env, Permission, TaskState } from './types';
 const TASK_STATES = new Set<TaskState>(['active', 'completed', 'uncompleted', 'failed']);
 const API_HOST_PREFIXES = ['/api/v2', '/api', '/v2'] as const;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -225,19 +226,20 @@ async function routeToken(context: RouteContext): Promise<Response | null> {
     auth.rlHeaders
   );
 }
+function getDefaultProgress(context: RouteContext, token: ApiToken) {
+  return context.env.PROGRESS_READ_REVISION_ENABLED === 'true'
+    ? handleRevisionedGetProgress(context.env, token, context.request.headers.get('If-None-Match'))
+    : handleGetProgress(context.env, token, token.game_mode);
+}
 async function routeProgress(context: RouteContext): Promise<Response | null> {
   if (context.apiPath !== '/progress' || context.request.method !== 'GET') return null;
   const auth = await authorize(context, 'GP', 'progress-read', 'GET /progress');
   if (auth instanceof Response) return auth;
   const token = auth.validation.token;
-  const progress =
-    context.env.PROGRESS_READ_REVISION_ENABLED === 'true'
-      ? await handleRevisionedGetProgress(
-          context.env,
-          token,
-          context.request.headers.get('If-None-Match')
-        )
-      : await handleGetProgress(context.env, token, token.game_mode);
+  const mapView = new URL(context.request.url).searchParams.get('taskView') === 'map';
+  const progress = mapView
+    ? await handleGetMapProgress(context.env, token)
+    : await getDefaultProgress(context, token);
   return conditionalReadResponse(
     context.request,
     progress,

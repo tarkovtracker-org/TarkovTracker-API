@@ -389,7 +389,7 @@ export const OPENAPI_SPEC = {
           active: {
             type: 'boolean',
             description:
-              'Explicit acceptance state. Omitted on legacy records where acceptance is unknown.',
+              'Explicit acceptance in default progress reads. In map mode, present as true only for Tracker-available quests.',
           },
           failed: { type: 'boolean' },
           invalid: { type: 'boolean' },
@@ -449,6 +449,11 @@ export const OPENAPI_SPEC = {
           supportsTaskAcceptance: {
             type: 'boolean',
             description: 'The server supports explicit task acceptance on reads and writes.',
+          },
+          taskView: {
+            const: 'tracker-availability',
+            description:
+              'When present, active is emitted only as true for quests Tracker shows in Available.',
           },
         },
         required: ['self', 'gameMode'],
@@ -803,6 +808,12 @@ export const OPENAPI_SPEC = {
         parameters: [
           { $ref: '#/components/parameters/UserAgentHeader' },
           { $ref: '#/components/parameters/IfNoneMatchHeader' },
+          {
+            name: 'taskView',
+            in: 'query',
+            schema: { type: 'string', enum: ['map'] },
+            description: 'Opt in to Tracker map availability instead of recorded acceptance.',
+          },
         ],
         responses: {
           '200': {

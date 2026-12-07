@@ -155,6 +155,13 @@ sequenceDiagram
   personal and team API progress
 - [rate-limiting.md](./rate-limiting.md), [api.md](./api.md) — ownership map and client-facing docs
 
+### Map view
+
+`GET /progress?taskView=map` sends the token's current mode snapshot to Tracker's private
+availability service. Tracker uses the same catalogs and rules as the Available view. Map
+reads build their own representation and ETag so changes to quest requirements or the user's
+trader-level preference cannot reuse an old response for the same saved progress.
+
 ### Invariants
 
 - Single and batch task writes update only requested IDs through the atomic merge RPC; dependent

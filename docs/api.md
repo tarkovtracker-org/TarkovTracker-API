@@ -76,6 +76,15 @@ The `/progress` and `/team/progress` endpoints apply the same projection. Person
 `meta.supportsTaskAcceptance: true` even with no task rows. Idempotent writes
 refresh the requested record timestamp without creating a new `lastApiUpdate` notification.
 
+### Map quest availability
+
+Clients can request `GET /progress?taskView=map` with the same GP token. A successful response
+sets `meta.taskView` to `tracker-availability`. In this mode, `active: true` is present only on
+quests TarkovTracker shows in Available, including quests without saved progress. A missing
+`active` in a response carrying that marker means the quest is excluded from the map's active
+filter. Clients should use that set directly. The default response and task writes still use
+recorded acceptance. Availability is derived at read time and never written to saved progress.
+
 ## Rate limits
 
 Daily quotas are per account (not per token), reset at 00:00 UTC, and count authenticated

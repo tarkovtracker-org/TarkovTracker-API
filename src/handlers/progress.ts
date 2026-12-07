@@ -12,6 +12,7 @@ import { hasMaterializedProgress } from '@tarkovtracker/progress-contracts/modeP
 import { getTasks, getHideoutStations } from '../services/tarkov';
 import { etagMatches, prepareReadRepresentation } from '../responses';
 import type { ReadRepresentation, UnchangedRead } from '../responses';
+import { fetchMapAvailableTaskIds, mapTaskProgress } from '../services/map-availability';
 import { readApiProgress } from '../services/read-api-progress';
 import {
   discardSupabaseBody,
@@ -266,6 +267,43 @@ export async function handleGetProgress(
   const representation = await buildProgressRead(rawProgress, userId, gameMode, inputs);
   rememberProgressRead(key, { ...inputs, hasDisplayName, representation });
   return representation;
+}
+async function fetchMapProgressSnapshot(env: Env, userId: string, mode: GameMode, season: number) {
+  if (env.PROGRESS_READ_REVISION_ENABLED === 'true') {
+    const { progress_data, game_edition } = await readApiProgress(env, userId, mode, season);
+    return { rawProgress: progress_data, gameEdition: game_edition };
+  }
+  const { modeText, gameEdition } = await fetchProgressRowPair(env, userId, mode, season);
+  return { rawProgress: parseProgressRead(modeText), gameEdition };
+}
+export async function handleGetMapProgress(env: Env, token: ApiToken): Promise<ReadRepresentation> {
+  const { user_id: userId, game_mode: gameMode } = token;
+  const season = await getGameModeSeasonNumber(env, gameMode);
+  const [{ rawProgress, gameEdition }, aliases, tasks, hideout] = await Promise.all([
+    fetchMapProgressSnapshot(env, userId, gameMode, season),
+    getTaskIdAliases(env, gameMode),
+    getTasks(gameMode),
+    getHideoutStations(gameMode),
+  ]);
+  const progress = rawProgress && hasMaterializedProgress(rawProgress)
+    ? reconcileTaskIdentities(rawProgress, aliases)
+    : null;
+  const [available, fallbackDisplayName] = await Promise.all([
+    fetchMapAvailableTaskIds(env, userId, gameMode, gameEdition, progress),
+    hasStoredDisplayName(progress) ? null : getUserDisplayName(env, userId),
+  ]);
+  const data = transformProgress(
+    progress,
+    userId,
+    gameEdition,
+    tasks,
+    hideout,
+    fallbackDisplayName
+  );
+  return prepareReadRepresentation({
+    data: { ...data, tasksProgress: mapTaskProgress(data.tasksProgress, available) },
+    meta: { self: userId, gameMode, taskView: 'tracker-availability' },
+  });
 }
 type ProgressValidator = ProgressViewInputs & {
   revision: string;

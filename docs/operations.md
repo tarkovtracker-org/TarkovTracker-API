@@ -278,3 +278,11 @@ then check a retired-ID write and a fresh canonical read. Keep every activated a
 If recovery is needed, disable new writes and restore a compatible consumer. The rollout requires
 no bulk rewrite. See [Tracker #1302](https://github.com/tarkovtracker-org/TarkovTracker/issues/1302)
 for the coordinated release checklist.
+
+## Tracker map availability
+
+Set `MAP_AVAILABILITY_SERVICE_TOKEN` on the API Worker to the same dedicated secret as
+`NUXT_MAP_AVAILABILITY_SERVICE_TOKEN` on the Tracker server. Deploy the Tracker endpoint
+before the API opt-in. With the secret absent or the projection unavailable, map reads return
+503. Ordinary progress reads remain available. Deploy the Tarkov.dev consumer after verifying
+the map response carries `meta.taskView: "tracker-availability"`.
