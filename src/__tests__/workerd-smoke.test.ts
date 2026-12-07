@@ -503,7 +503,6 @@ describe('api-gateway workerd smoke', () => {
       },
       meta: {
         self: 'runtime-user',
-        gameMode: 'seasonal',
         taskAvailability: 'unavailable',
       },
     });
@@ -559,7 +558,7 @@ describe('api-gateway workerd smoke', () => {
     expect(unhandledUrls).toEqual([]);
     await expect(response.json()).resolves.toMatchObject({
       data: { tasksProgress: [{ id: 'seasonal-available', complete: false, active: true }] },
-      meta: { gameMode: 'seasonal', taskAvailability: 'tracker' },
+      meta: { self: 'runtime-user', taskAvailability: 'tracker' },
     });
   }, 30_000);
   it('reads Seasonal progress with task aliases enabled and an empty ledger', async () => {
@@ -577,7 +576,7 @@ describe('api-gateway workerd smoke', () => {
     await expect(response.json()).resolves.toMatchObject({
       success: true,
       data: { tasksProgress: [], taskObjectivesProgress: [], playerLevel: 7 },
-      meta: { self: 'runtime-user', gameMode: 'seasonal', taskAvailability: 'unavailable' },
+      meta: { self: 'runtime-user', taskAvailability: 'unavailable' },
     });
     expect(requests).toContainEqual({
       method: 'POST',
@@ -659,7 +658,7 @@ describe('api-gateway workerd smoke', () => {
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({
           success: true,
-          meta: { gameMode: 'seasonal' },
+          meta: { self: 'runtime-user', taskAvailability: 'unavailable' },
         });
       }
       expect(sharedRequests).toBe(expectedLoads);

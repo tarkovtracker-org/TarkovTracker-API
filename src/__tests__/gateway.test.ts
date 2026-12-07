@@ -1876,8 +1876,9 @@ describe('api-gateway', () => {
       vi.stubGlobal('fetch', fetchMock);
       const res = await worker.fetch(progressRequest(mode), BASE_ENV);
       expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ meta: { taskAvailability: 'unavailable', gameMode: mode } });
-    const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
+      const body = (await res.json()) as { meta: unknown };
+      expect(body.meta).toEqual({ self: 'user-1', taskAvailability: 'unavailable' });
+      const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
       expect(requestUrl?.searchParams.get('game_mode')).toBe(`eq.${mode}`);
       expect(requestUrl?.searchParams.get('season_number')).toBe(`eq.${expectedSeason}`);
       expect(requestUrl?.searchParams.get('select')).toBe('user_id,progress_data');
@@ -2350,7 +2351,7 @@ describe('api-gateway', () => {
         meta: { taskAvailability: string };
         data: { tasksProgress: unknown[] };
       };
-      expect(projected.meta.taskAvailability).toBe('tracker');
+      expect(projected.meta).toEqual({ self: 'user-1', taskAvailability: 'tracker' });
       expect(projected.data.tasksProgress).toEqual([
         { id: 'recorded', complete: false },
         { id: 'finished', complete: true },

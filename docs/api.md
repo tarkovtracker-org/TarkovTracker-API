@@ -69,14 +69,17 @@ writes clear acceptance, as does `uncompleted`. Only requested task IDs are pers
 changes never reset or accept successors. Task writes validate IDs against the mode catalog and
 enabled identity manifest before persisting the requested state; they do not evaluate dependencies.
 
-Team progress continues to report recorded acceptance on saved task rows. Idempotent writes
+Team progress reports recorded acceptance on saved task rows. Terminal and invalid rows return
+`active: false`. Unfinished legacy rows with unknown acceptance omit `active`. Idempotent writes
 refresh the requested record timestamp without creating a new `lastApiUpdate` notification.
 
 ### Quest availability in personal progress
 
 `GET /progress` includes `active: true` only on quests TarkovTracker shows in Available,
 including quests without saved progress. Unavailable quests omit `active`. Consumers can
-use the returned flags directly when `meta.taskAvailability` is `tracker`.
+use the returned flags directly when `meta.taskAvailability` is `tracker`. Use `GET /token`
+to check token validity, permissions, and game mode before synchronizing progress.
+Personal progress no longer returns `meta.gameMode` or `meta.supportsTaskAcceptance`.
 
 If Tracker cannot evaluate availability, the response still returns saved progress with
 `meta.taskAvailability: "unavailable"` and omits all `active` flags. This condition is distinct

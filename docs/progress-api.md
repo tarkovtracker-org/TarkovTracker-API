@@ -22,6 +22,7 @@ sequenceDiagram
   participant DO as ApiGatewayRateLimiter DO (daily quota)
   participant SB as Supabase
   participant TD as json.tarkov.dev (1h memory cache)
+  participant T as TarkovTracker availability
 
   C->>W: GET /progress (User-Agent + Authorization)
   W->>AG: limit({ key: "api:{ip}" })
@@ -39,7 +40,11 @@ sequenceDiagram
   W->>SB: user_game_mode_progress select (token mode + active season)
   W->>SB: user_progress select (account game edition)
   W->>TD: tasks + hideout metadata (cached)
-  W->>W: transform + invalidation + hideout auto-complete
+  opt Availability credential configured
+    W->>T: Evaluate saved progress and edition in the token’s mode
+    T-->>W: Available quest IDs or service failure
+  end
+  W->>W: Transform progress, project available IDs or omit active flags, then hash payload
   alt If-None-Match matches payload ETag
     W-->>C: 304 Not Modified (empty body)
   else no acceptable Accept-Encoding
@@ -158,17 +163,25 @@ sequenceDiagram
 ### Quest availability
 
 `GET /progress` sends the token's current mode snapshot to Tracker's private availability
-service. Tracker uses the same catalog and rules as the Available view. With the service
-configured, reads re-evaluate availability before comparing ETags because quest requirements,
-account preferences, and time-based gates can change independently of saved progress.
+service when its credential is configured. Tracker uses the same catalog and rules as the
+Available view. Personal reads emit `active: true` for eligible quests only. If the lookup fails
+or the credential is absent, saved progress remains available with `taskAvailability: "unavailable"`
+and no `active` flags.
+
+Enabling the service adds one Tracker request and a full progress snapshot read per personal
+request, including conditional requests. The representation and revision-validator caches cannot
+revalidate account preferences, catalog changes, or time-based gates. The Worker evaluates
+availability and then compares the payload ETag. The public catalog and display-name caches
+still apply.
 
 ### Invariants
 
 - Single and batch task writes update only requested IDs through the atomic merge RPC; dependent
   completion, failure and acceptance records are preserved. Eligibility is derived from requirements,
   never persisted as implicit successor writes. Catalog availability is required for ID validation.
-- `active` explicitly records acceptance. Terminal and `uncompleted` writes clear it. Reads omit it
-  when an unfinished legacy record has no acceptance evidence; terminal records always return false.
+- On writes, `active` explicitly records acceptance. Terminal and `uncompleted` writes clear it.
+  Team reads omit it for unfinished legacy rows with no evidence and return false for terminal
+  and invalid rows. Personal reads use Tracker availability.
 - App user hydration, personal API progress, and team API progress share provider metadata fallback
   ordering. Both API consumers use the same per-user display-name cache, so either endpoint must
   resolve the same metadata before populating it. The app and API share one invalidation algorithm:
@@ -208,12 +221,14 @@ account preferences, and time-based gates can change independently of saved prog
 - Personal progress reads select one exact `(user_id, game_mode, season_number)` row and account
   metadata; team reads select that same mode and season for each member. Neither reads another
   mode's progress or uses `select=*`.
-- Read responses derive the `ETag` from the serialized payload. The solo route keeps up to 32
+- Read responses derive the `ETag` from the serialized payload. Without the availability service
+  or revision reads, the solo route keeps up to 32
   representations per isolate, each with at most 128 KiB of raw progress text and response bytes
   combined. Entries are scoped by database, user, mode, and season. Every request still goes through
   authentication, quota enforcement, and the normal source reads. Any change to the progress row,
   edition, display name, or catalog/alias snapshot regenerates the representation.
-- With `PROGRESS_READ_REVISION_ENABLED=true`, the solo route instead keeps up to 512 prior validators
+- With `PROGRESS_READ_REVISION_ENABLED=true` and no availability service credential, the solo route
+  keeps up to 512 prior validators
   per isolate. After authentication and quota enforcement, a known ETag can use the
   `read_api_progress` RPC to compare the row revision and edition without returning the progress
   JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or

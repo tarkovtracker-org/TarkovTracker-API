@@ -242,7 +242,7 @@ async function buildProgressRead(
   );
   return prepareReadRepresentation({
     data: { ...data, tasksProgress: mapTaskProgress(data.tasksProgress, available) },
-    meta: { self: userId, gameMode, taskAvailability: available ? 'tracker' : 'unavailable' },
+    meta: { self: userId, taskAvailability: available ? 'tracker' : 'unavailable' },
   });
 }
 /** Build the private representation for GET /progress. */

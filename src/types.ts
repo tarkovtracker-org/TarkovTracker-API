@@ -139,7 +139,6 @@ export interface ProgressResponseData {
 export interface ProgressResponseMeta {
   taskAvailability: 'tracker' | 'unavailable';
   self: string;
-  gameMode: string;
 }
 export interface ProgressResponse {
   data: ProgressResponseData;

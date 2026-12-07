@@ -33,6 +33,7 @@ until its PR merges.
 | --------------------------- | --------------------------- | ------------------------------------------------------------- |
 | `SUPABASE_URL`              | secret                      | Supabase project URL                                          |
 | `SUPABASE_SERVICE_ROLE_KEY` | secret                      | Service-role access to the objects in `supabase-surface.json` |
+| `MAP_AVAILABILITY_SERVICE_TOKEN` | secret                 | Matches Tracker’s `NUXT_MAP_AVAILABILITY_SERVICE_TOKEN`      |
 | `IP_HASH_SECRET`            | secret                      | HMAC key for `ip_hash` in abuse-gate logs                     |
 | `ALLOWED_ORIGIN`            | `[vars]` in `wrangler.toml` | CORS allow-list                                               |
 | `API_HOST`                  | `[vars]` in `wrangler.toml` | Host treated as the API host                                  |
@@ -44,6 +45,7 @@ Never commit values.
 prefix, discards query strings and fragments from the configured URL, and never follows upstream
 redirects. Required Supabase requests have a 10-second deadline. Optional accounting, tier and
 display-name requests retain their 3-second deadlines, and alias-manifest reads retain 5 seconds.
+The Tracker quest availability lookup has a 2-second deadline, including the response body.
 
 ## Before merging a deploying change
 
