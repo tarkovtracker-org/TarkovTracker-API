@@ -69,21 +69,18 @@ writes clear acceptance, as does `uncompleted`. Only requested task IDs are pers
 changes never reset or accept successors. Task writes validate IDs against the mode catalog and
 enabled identity manifest before persisting the requested state; they do not evaluate dependencies.
 
-Progress reads expose optional `active`. Explicit acceptance is returned as true only for unfinished,
-nonfailed, valid tasks. Terminal and invalid records return false even if stored flags conflict. Unfinished
-legacy records with no `active` field omit it, preserving unknown acceptance instead of inventing it.
-The `/progress` and `/team/progress` endpoints apply the same projection. Personal progress includes
-`meta.supportsTaskAcceptance: true` even with no task rows. Idempotent writes
+Team progress continues to report recorded acceptance on saved task rows. Idempotent writes
 refresh the requested record timestamp without creating a new `lastApiUpdate` notification.
 
-### Map quest availability
+### Quest availability in personal progress
 
-Clients can request `GET /progress?taskView=map` with the same GP token. A successful response
-sets `meta.taskView` to `tracker-availability`. In this mode, `active: true` is present only on
-quests TarkovTracker shows in Available, including quests without saved progress. A missing
-`active` in a response carrying that marker means the quest is excluded from the map's active
-filter. Clients should use that set directly. The default response and task writes still use
-recorded acceptance. Availability is derived at read time and never written to saved progress.
+`GET /progress` includes `active: true` only on quests TarkovTracker shows in Available,
+including quests without saved progress. Unavailable quests omit `active`. Consumers can
+use the returned flags directly when `meta.taskAvailability` is `tracker`.
+
+If Tracker cannot evaluate availability, the response still returns saved progress with
+`meta.taskAvailability: "unavailable"` and omits all `active` flags. This condition is distinct
+from an evaluated account with zero Available quests. The projection never writes progress.
 
 ## Rate limits
 

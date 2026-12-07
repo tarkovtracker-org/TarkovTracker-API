@@ -279,10 +279,10 @@ If recovery is needed, disable new writes and restore a compatible consumer. The
 no bulk rewrite. See [Tracker #1302](https://github.com/tarkovtracker-org/TarkovTracker/issues/1302)
 for the coordinated release checklist.
 
-## Tracker map availability
+## Tracker quest availability
 
 Set `MAP_AVAILABILITY_SERVICE_TOKEN` on the API Worker to the same dedicated secret as
-`NUXT_MAP_AVAILABILITY_SERVICE_TOKEN` on the Tracker server. Deploy the Tracker endpoint
-before the API opt-in. With the secret absent or the projection unavailable, map reads return
-503. Ordinary progress reads remain available. Deploy the Tarkov.dev consumer after verifying
-the map response carries `meta.taskView: "tracker-availability"`.
+`NUXT_MAP_AVAILABILITY_SERVICE_TOKEN` on the Tracker server. Deploy the Tracker endpoint first.
+Verify that ordinary `GET /progress` returns `meta.taskAvailability: "tracker"` before deploying
+the Tarkov.dev consumer. If the credential is absent or the projection service is unavailable,
+saved progress remains readable and `meta.taskAvailability` returns `unavailable`.

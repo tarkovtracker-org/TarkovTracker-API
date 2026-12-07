@@ -1876,7 +1876,7 @@ describe('api-gateway', () => {
       vi.stubGlobal('fetch', fetchMock);
       const res = await worker.fetch(progressRequest(mode), BASE_ENV);
       expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ meta: { supportsTaskAcceptance: true, gameMode: mode } });
+      expect(await res.json()).toMatchObject({ meta: { taskAvailability: 'unavailable', gameMode: mode } });
     const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
       expect(requestUrl?.searchParams.get('game_mode')).toBe(`eq.${mode}`);
       expect(requestUrl?.searchParams.get('season_number')).toBe(`eq.${expectedSeason}`);
@@ -2309,7 +2309,7 @@ describe('api-gateway', () => {
     ])
   );
   it.each([false, true])(
-    'keeps default acceptance and map availability separate (revisioned: %s)',
+    'projects Tracker availability in standard progress (revisioned: %s)',
     async (revisioned) => {
       const progress = {
         level: 10,
@@ -2322,13 +2322,16 @@ describe('api-gateway', () => {
         permissions: ['GP'],
         userProgress: { user_id: 'user-1', pvp_data: progress },
       });
-      const projection = vi.fn().mockResolvedValue(jsonResponse({ activeTaskIds: ['eligible'] }));
+      const projection = vi.fn()
+        .mockResolvedValueOnce(jsonResponse({ activeTaskIds: ['eligible'] }))
+        .mockResolvedValueOnce(jsonResponse({ activeTaskIds: [] }))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         if (String(input).endsWith('/_internal/map-quest-availability')) return projection();
         if (String(input).endsWith('/rest/v1/rpc/read_api_progress')) {
           return jsonResponse({
             revision: 'fixture-revision',
-            unchanged: false,
+            unchanged: Boolean(JSON.parse(String(init?.body)).p_known_revision),
             game_edition: 1,
             progress_data: progress,
           });
@@ -2341,32 +2344,40 @@ describe('api-gateway', () => {
         MAP_AVAILABILITY_SERVICE_TOKEN: 'fixture-token',
         PROGRESS_READ_REVISION_ENABLED: String(revisioned),
       };
-      const normal = await worker.fetch(progressRequest(), env);
-      expect(normal.status).toBe(200);
-      const ordinary = (await normal.json()) as { data: { tasksProgress: unknown[] } };
-      expect(ordinary.data.tasksProgress).toContainEqual({
-        id: 'recorded',
-        complete: false,
-        active: true,
-      });
-      expect(projection).not.toHaveBeenCalled();
-      const map = await worker.fetch(
-        buildRequest('/progress?taskView=map', { headers: AUTH_HEADERS }),
-        env
-      );
-      expect(map.status).toBe(200);
-      const body = (await map.json()) as {
+      const response = await worker.fetch(progressRequest(), env);
+      expect(response.status).toBe(200);
+      const projected = (await response.json()) as {
+        meta: { taskAvailability: string };
         data: { tasksProgress: unknown[] };
-        meta: Record<string, unknown>;
       };
-      expect(body.meta.taskView).toBe('tracker-availability');
-      expect(body.data.tasksProgress).toEqual([
+      expect(projected.meta.taskAvailability).toBe('tracker');
+      expect(projected.data.tasksProgress).toEqual([
         { id: 'recorded', complete: false },
         { id: 'finished', complete: true },
         { id: 'eligible', complete: false, active: true },
       ]);
-      expect(map.headers.get('ETag')).not.toBe(normal.headers.get('ETag'));
-      expect(projection).toHaveBeenCalledOnce();
+      const second = await worker.fetch(
+        progressRequest('pvp', { 'If-None-Match': response.headers.get('ETag')! }),
+        env
+      );
+      expect(second.status).toBe(200);
+      expect(second.headers.get('ETag')).not.toBe(response.headers.get('ETag'));
+      expect(await second.json()).toMatchObject({
+        meta: { taskAvailability: 'tracker' },
+        data: { tasksProgress: [{ id: 'recorded', complete: false }, { id: 'finished', complete: true }] },
+      });
+      const outage = await worker.fetch(progressRequest(), env);
+      expect(outage.status).toBe(200);
+      const saved = (await outage.json()) as {
+        meta: { taskAvailability: string };
+        data: { tasksProgress: Array<{ active?: boolean }> };
+      };
+      expect(saved.meta.taskAvailability).toBe('unavailable');
+      expect(saved.data.tasksProgress).toEqual([
+        { id: 'recorded', complete: false },
+        { id: 'finished', complete: true },
+      ]);
+      expect(projection).toHaveBeenCalledTimes(3);
     }
   );
   it('sets ETag, private Cache-Control, and Vary on GET /progress', async () => {
