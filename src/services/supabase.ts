@@ -50,6 +50,37 @@ export async function discardSupabaseBody(response: Response): Promise<void> {
     await response.body.cancel().catch(() => {});
   }
 }
+const ERROR_BODY_MAX_BYTES = 1024;
+function parseErrorCode(text: string): unknown {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' ? Reflect.get(value, 'code') : null;
+  } catch {
+    return null;
+  }
+}
+export async function readSupabaseErrorCode(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  try {
+    return parseErrorCode(await readBoundedBody(reader));
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+async function readBoundedBody(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  let text = '';
+  let bytes = 0;
+  const decoder = new TextDecoder();
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    bytes += chunk.value.byteLength;
+    if (bytes > ERROR_BODY_MAX_BYTES) return '';
+    text += decoder.decode(chunk.value, { stream: true });
+  }
+  return text + decoder.decode();
+}
 export async function requireSupabaseOk(response: Response, message: string): Promise<Response> {
   if (response.ok) return response;
   await discardSupabaseBody(response);
