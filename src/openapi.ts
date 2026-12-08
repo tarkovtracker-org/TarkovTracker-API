@@ -171,6 +171,13 @@ export const OPENAPI_SPEC = {
           },
         },
       },
+      SeasonalTrackingPaused: {
+        description: 'Seasonal progress writes are paused between seasons.',
+        headers: dailyQuotaHeaders,
+        content: {
+          'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } },
+        },
+      },
       InternalServerError: {
         description:
           'Internal server error. Daily quota headers are included when the request received a quota decision.',
@@ -903,6 +910,7 @@ export const OPENAPI_SPEC = {
           '400': { $ref: '#/components/responses/BadRequest' },
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
+          '409': { $ref: '#/components/responses/SeasonalTrackingPaused' },
           '429': { $ref: '#/components/responses/RateLimited' },
           '500': { $ref: '#/components/responses/InternalServerError' },
         },
@@ -953,6 +961,7 @@ export const OPENAPI_SPEC = {
           '400': { $ref: '#/components/responses/BadRequest' },
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
+          '409': { $ref: '#/components/responses/SeasonalTrackingPaused' },
           '413': { $ref: '#/components/responses/PayloadTooLarge' },
           '429': { $ref: '#/components/responses/RateLimited' },
           '500': { $ref: '#/components/responses/InternalServerError' },
@@ -1004,6 +1013,7 @@ export const OPENAPI_SPEC = {
           '400': { $ref: '#/components/responses/BadRequest' },
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
+          '409': { $ref: '#/components/responses/SeasonalTrackingPaused' },
           '413': { $ref: '#/components/responses/PayloadTooLarge' },
           '429': { $ref: '#/components/responses/RateLimited' },
           '500': { $ref: '#/components/responses/InternalServerError' },
@@ -1060,6 +1070,7 @@ export const OPENAPI_SPEC = {
           '400': { $ref: '#/components/responses/BadRequest' },
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
+          '409': { $ref: '#/components/responses/SeasonalTrackingPaused' },
           '413': { $ref: '#/components/responses/PayloadTooLarge' },
           '429': { $ref: '#/components/responses/RateLimited' },
           '500': { $ref: '#/components/responses/InternalServerError' },

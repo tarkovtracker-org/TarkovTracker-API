@@ -102,6 +102,9 @@ async function mergeProgressData(
   };
   if (!res.ok) {
     await discardSupabaseBody(res);
+    if (dataField === 'seasonal_data' && res.status === 409) {
+      throw new ProgressInputError('Seasonal tracking is paused', 409);
+    }
     logger.error('progress write failed', logEntry);
     throw new Error(`Failed to save progress update (HTTP ${res.status})`);
   }
