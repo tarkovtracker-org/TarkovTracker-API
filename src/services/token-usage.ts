@@ -1,8 +1,7 @@
 import { logger } from '../utils/logger';
 import type { Env } from '../types';
-import { discardSupabaseBody, fetchSupabase, type SupabasePath } from './supabase';
+import { discardSupabaseBody, fetchSupabase, readSupabaseErrorCode, type SupabasePath } from './supabase';
 const REQUEST_TIMEOUT_MS = 3000;
-const ERROR_BODY_MAX_BYTES = 1024;
 type Outcome = {
   outcome:
     | 'ok'
@@ -15,36 +14,6 @@ type Outcome = {
     | 'timeout';
   status?: number;
 };
-function parseErrorCode(text: string): unknown {
-  try {
-    const value: unknown = JSON.parse(text);
-    return value && typeof value === 'object' ? Reflect.get(value, 'code') : null;
-  } catch {
-    return null;
-  }
-}
-async function readErrorCode(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) return null;
-  try {
-    return parseErrorCode(await readBoundedBody(reader));
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-async function readBoundedBody(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
-  let text = '';
-  let bytes = 0;
-  const decoder = new TextDecoder();
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    bytes += chunk.value.byteLength;
-    if (bytes > ERROR_BODY_MAX_BYTES) return '';
-    text += decoder.decode(chunk.value, { stream: true });
-  }
-  return text + decoder.decode();
-}
 function classifyStatus(status: number): Outcome['outcome'] {
   if ([401, 403].includes(status)) return 'authorization';
   if (status === 429 || status >= 500) return 'transient';
@@ -52,7 +21,7 @@ function classifyStatus(status: number): Outcome['outcome'] {
 }
 async function classifyResponse(response: Response, increment: boolean): Promise<Outcome> {
   if (increment && response.status === 404) {
-    const code = await readErrorCode(response);
+    const code = await readSupabaseErrorCode(response);
     return { outcome: missingRpcOutcome(code), status: 404 };
   }
   await discardSupabaseBody(response);

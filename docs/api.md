@@ -37,6 +37,9 @@ apex. That response and its record are owned by the frontend repository
 | POST   | `/progress/task/objective/{objectiveId}` | `WP`       |
 | POST   | `/progress/tasks`                        | `WP`       |
 
+Between seasons, Seasonal progress writes return `409 Conflict` with
+`Seasonal tracking is paused`. Existing Seasonal tokens can still read and check token status.
+
 Protected endpoints require a 5–200 character `User-Agent` (checked first, `400` otherwise) and
 `Authorization: Bearer <token>`. `/health`, `/`, `/docs`, `/openapi.json`, `robots.txt` and
 `OPTIONS` preflights are answered before either check. `/health` reports a fixed version, so it

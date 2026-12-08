@@ -18,6 +18,7 @@ import {
   discardSupabaseBody,
   fetchSupabase,
   fetchSupabaseJson,
+  readSupabaseErrorCode,
   requireSupabaseOk,
 } from '../services/supabase';
 import { getGameModeSeasonNumber } from '../utils/gameMode';
@@ -101,7 +102,13 @@ async function mergeProgressData(
     durationMs: Date.now() - startedAt,
   };
   if (!res.ok) {
-    await discardSupabaseBody(res);
+    if (dataField === 'seasonal_data' && res.status === 409) {
+      if ((await readSupabaseErrorCode(res)) === 'PT409') {
+        throw new ProgressInputError('Seasonal tracking is paused', 409);
+      }
+    } else {
+      await discardSupabaseBody(res);
+    }
     logger.error('progress write failed', logEntry);
     throw new Error(`Failed to save progress update (HTTP ${res.status})`);
   }

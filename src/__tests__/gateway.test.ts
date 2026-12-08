@@ -565,6 +565,23 @@ describe('api-gateway', () => {
       });
     const quotaHeaders = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'];
     it.each([
+      ['PT409', 409, 'Seasonal tracking is paused'],
+      ['23505', 500, 'Internal server error'],
+    ] as const)(
+      'handles database write conflict %s with quota headers',
+      async (code, status, message) => {
+        const upstream = createBaseFetchMock({ gameMode: 'seasonal' });
+        vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+          String(input).endsWith('/rest/v1/rpc/merge_progress_data')
+            ? jsonResponse({ code }, 409)
+            : upstream(input, init)
+        );
+        const result = await worker.fetch(levelRequest('15', 'seasonal'), BASE_ENV);
+        await expectErrorResponse(result, status, message);
+        for (const header of quotaHeaders) expect(result.headers.get(header)).toMatch(/^\d+$/);
+      }
+    );
+    it.each([
       ['pvp', '1', 1, 'pvp_data'],
       ['pve', '79', 79, 'pve_data'],
       ['seasonal', '%31', 1, 'seasonal_data'],
