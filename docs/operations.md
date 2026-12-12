@@ -106,161 +106,18 @@ instead. Reuse an existing authorized build token without exposing its value or 
 3. Limiter health: rising `*_unavailable` events mean requests are being served fail-open.
 4. Abuse: group `abuse_gate_429` by `ip_hash` ([rate-limiting.md](./rate-limiting.md#observability)).
 
-## Expired limiter state maintenance (#16)
+## Limiter storage
 
-This procedure is prepared tooling, not a production cleanup receipt. Obtain separate approval for
-deployment, then separate approval for destructive cleanup with the reviewed account, namespace,
-deployed version and bounded batch. Do not delete/recreate the shared class or namespace. Preserve
-Worker `api-gateway`, class `ApiGatewayRateLimiter`, migration `v1` and namespace
-`832c68d546974f9884747962b5efe97d`; Pages keeps its existing cross-script binding. No Pages deploy or
-migration is needed: the normal DO fetch protocol and alarm behavior remain compatible.
+Daily API counters and Pages counters use [expiry alarms](rate-limiting.md#retention).
+Keep the shared namespace and migration intact. Check storage trends alongside traffic and
+alarm errors. A listed object ID alone does not establish that expired data remains.
 
-1. Deploy the reviewed API change through the existing approved workflow first. Verify the active
-   immutable version at 100%, `v1`, API/Pages bindings, normal authenticated read/write quota headers
-   and a normal Pages limiter flow. Use designated test credentials and ordinary traffic; do not
-   deliberately exhaust quotas. Both the maintenance service and every Durable Object check that
-   their executing version matches the expected UUID before accessing storage. A rollout can
-   interrupt cleanup while normal deployments continue.
-2. Use pinned Node/pnpm and `pnpm install --frozen-lockfile`. Provision an account-scoped
-   `CLOUDFLARE_API_TOKEN` through the approved secret mechanism, never command arguments or chat.
-   It must permit account details, Workers/DO metadata reads and the remote service-binding session
-   for this account. Remote sessions need Workers script authority; read-only DO-list permissions
-   alone do not grant invocation. Review the current
-   [Workers role guidance](https://developers.cloudflare.com/workers/authorization/workers/).
-   If set, `CLOUDFLARE_ACCOUNT_ID` must equal the explicit expected account.
-3. Record the verified account ID and immutable deployed version in the approved operator record.
-   From this checkout, run one bounded dry-run (PowerShell; values are identifiers, not secrets):
-
-   ```powershell
-   $expectedAccount = '<verified-32-character-account-id>'
-   $expectedVersion = '<approved-deployed-version-uuid>'
-   node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 100
-   ```
-
-   The runner reads account identity, namespace script/class/SQLite identity, the deployed Worker
-   binding and the sole active version before invoking anything. It checks at most the first 100
-   namespaces and fails closed if the expected one is absent. It requests one object page (10–100 IDs,
-   matching the API's minimum page size),
-   never automatically follows cursors, and skips inventory entries without stored data. It uses
-   Wrangler `getPlatformProxy` with `persist: false`, explicit `remoteBindings: true`, no dotenv
-   inputs and a temporary remote **service** binding to the named `LimiterMaintenance` entrypoint.
-   No operator Worker is deployed or public maintenance route added. Direct remote DO proxies are
-   unsupported by pinned Wrangler; do not substitute one or invoke normal limiter fetch as a probe.
-4. Review the aggregate receipt: `version`, `mode`, `listed`, `candidates`, `processed`, bounded
-   `category:status` counts and `nextCursor`. It contains no object IDs, state, users or IPs. `eligible`
-   is a point-in-time classification, not a deletion approval or legacy-object count. After cleanup
-   approval, apply to the same page start (omit `--cursor` for the first page):
-
-   ```powershell
-   node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 100 --apply
-   ```
-
-   Apply repeats deployment/binding identity checks after listing. The service processes up to four
-   unique objects together and waits for all of them before starting another group. Each object checks
-   the executing version, then reclassifies its current state under serialization with consumption
-   and alarms. Active quotas, unknown shapes and extra KV/SQL schema remain untouched.
-   For a later separately reviewed bounded page, add `--cursor '<previous-nextCursor>'` to both
-   dry-run and apply. Never build an unlimited pagination loop. Listing and storage reclamation
-   are eventually observable. A cursor or a
-   `hasStoredData` flag is not proof of orphan status or a namespace total.
-5. A reported object error stops further groups and returns a partial aggregate receipt for the
-   calls that were already in flight, with a nonzero exit status. Connection/readback/receipt errors
-   also stop. Treat an old Worker or Durable Object build during rollout as a failed batch.
-   Transport failures can leave the last operation's outcome unknown and may produce no receipt.
-   Retain the command error/output and any receipt, then rerun a bounded dry-run from the same
-   **input** cursor before deciding on another apply. Do not
-   advance to `nextCursor` after an error or retry destructive batches blindly. After a rollout,
-   verify the new build, namespace, and normal API/Pages behavior before dry-running the same input
-   cursor against the new UUID. Pages-only releases can proceed when the shared binding is intact
-   and the normal limiter flow still works.
-   If proxy shutdown fails after a validated result, the receipt is still printed with
-   `cleanupFailed: true` and a nonzero exit status; retain its deletion counts.
-6. After each batch, verify the deployed version and shared bindings again, ordinary API read/write
-   and Pages limiter continuity, and absence of new `daily_quota_unavailable`/5xx spikes. Record
-   before/after category totals, partial errors, page cursors, unknown/extra-state counts and the
-   scope still unexamined in #16. Close only with operational evidence or an explicit evidence-backed
-   disposition. This procedure cannot reconstruct exact legacy key names from opaque IDs.
-
-Before the parallel runner's first production release, time a dry run from the saved cursor using
-the prior serial runner. After release and version readback, run the 25-object canary at that same
-page start:
-
-   ```powershell
-node scripts/limiter-maintenance.mjs --account $expectedAccount --namespace 832c68d546974f9884747962b5efe97d --version $expectedVersion --limit 25 --cursor $savedCursor
-   ```
-
-Omit `--cursor $savedCursor` on the first page. After separate apply approval, add `--apply` to the same
-command. Compare elapsed time and confirm quota continuity and receipts before expanding the sweep.
-
-Stop further batches before rolling back the Worker. **Deleted DO storage cannot be restored by
-rolling back code.** `deleteAll()` deallocates the object's database; do not
-promise PITR after deletion. Any recovery needs separate approval and verified platform recovery
-capabilities and can overwrite quotas consumed since the restore point. The safety boundary is
-proof of expiry before deletion, not a reversible quota reset. No namespace migration or mass
-deletion is part of this procedure.
-
-Platform references: [storage deletion/PITR](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/),
-[service RPC](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/rpc/),
-[Wrangler proxy API](https://developers.cloudflare.com/workers/wrangler/api/#getplatformproxy),
-[supported remote bindings](https://developers.cloudflare.com/workers/local-development/bindings-per-env/).
-Cloudflare's [workerd metadata source](https://github.com/cloudflare/workerd/blob/main/src/workerd/util/sqlite-metadata.h)
-identifies `_cf_METADATA` as platform alarm metadata, not application state.
-
-### One-time hosted continuation for issue #16
-
-The manually dispatched `Finish issue 16 limiter cleanup` workflow runs a canary of at most 25
-objects, followed by at most seven serial 4½-hour slices. Use the protected
-`issue-16-maintenance` environment, restricted to `main`, with
-the approved account-scoped, expiring `CLOUDFLARE_API_TOKEN` and a fresh 32-byte random base64url
-`LIM_SWEEP_KEY`. Confirm the local operator has stopped with a verified checkpoint and no pending
-apply before sealing it with `node scripts/limiter-sweep/job.mjs seal-initial <input> <output>`.
-Generate the key once, install it as the environment secret, and provide it through `LIM_SWEEP_KEY`
-only to the local sealing process. If a recovery copy is needed, store `LIM_SWEEP_KEY` outside the
-checkout in an approved operating-system credential store, such as Windows DPAPI for the current
-user, and remove it when finished. Set `GITHUB_RUN_NUMBER` for the sealing process to the next
-dispatch number for this workflow.
-Pass the sealed file contents as the dispatch input. A handoff prepared for an earlier run number
-cannot be consumed by a later queued run.
-GitHub's run retry buttons are intentionally no-ops for cleanup. Use a new manual dispatch with a
-reviewed handoff for its new run number.
-
-The CLI retries a failed proxy setup once after rechecking identity. It retries a network timeout,
-fetch failure, or HTTP 429/5xx read once unless the provider specifies a retry delay. It never
-automatically repeats a maintenance RPC after a missing response.
-Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
-before each apply, and checks API and Pages health before advancing. Each verification requires
-successful authenticated reads and writes in the preceding 30 minutes. This allows quiet batches
-to use recent continuity evidence. API 5xx, quota and abuse errors are checked separately in the
-post-apply window, capped at five minutes, with live API and Pages probes and deployment checks.
-A partial apply fails the canary. During later slices a verified partial receipt can be accounted for once at the same
-cursor, with a new successful dry run and fresh deployment checks before any further apply.
-Slices pass only encrypted
-checkpoints to their next job in the same run. The inspected total counts completed pages so
-partial inspections that are repeated at the same cursor are counted once. Confirmed partial
-deletions are included in the deleted total.
-
-A failed or canceled slice stops the chain. Check the encrypted receipts for the last attempted
-page. If its apply remains pending, use `node scripts/limiter-sweep/job.mjs review-pending
-<checkpoint.sealed> <prior-run-id>` with the original key and a temporary Cloudflare credential.
-This dry-runs the same input cursor. Review that evidence before authorizing another apply. A
-clean, incomplete checkpoint can be prepared for a new dispatch with `node
-scripts/limiter-sweep/job.mjs reseal <checkpoint.sealed> <output> <prior-run-id>` using the original
-key and the next run number. If the checkpoint contains a retained apply receipt, `recover-recorded`
-with the same arguments checks it against the saved dry run, verifies production health, and reseals
-without a new apply if the recovered cursor has more pages. A terminal recovery prints summary
-evidence without producing a continuation. Review any proxy cleanup failure before using this command. For a missing
-apply receipt, `accept-unknown-apply` requires an explicit operator decision. It checks the same
-page read-only, preserves the input cursor, and increments the unreceipted-apply total without
-estimating how many records the interrupted apply deleted.
-
-If a forcibly terminated runner has no final artifact, use the last
-available verified slice artifact as the earliest possible input cursor. Run `node
-scripts/limiter-sweep/job.mjs review-checkpoint <checkpoint.sealed> <prior-run-id>` against that
-cursor and review the potentially replayed range before continuing. Preserve the uncertainty about
-deletions for which the interrupted runner supplied no receipt.
-
-A terminal cursor verified by a successful slice allows the workflow to close #16. Revoke the
-Cloudflare token and remove both environment secrets once the run and its receipts are reviewed.
+The [one-time sweep](https://github.com/tarkovtracker-org/TarkovTracker-API/actions/runs/48943174984)
+stopped on 2026-12-12 before reaching the end of the inventory. The checkpoint recorded
+1,625 verified batches, 150,220 listed objects, 143,744 processed objects and 119,990 confirmed
+deletions. No apply was pending. Five earlier attempts without receipts are excluded from the
+deletion count. Leave untouched legacy records in place. Do not replay historical deletes.
+See [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16) for the disposition.
 
 ## Conditional solo progress rollout
 

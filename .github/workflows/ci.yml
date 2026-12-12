@@ -37,7 +37,6 @@ jobs:
       - run: pnpm run types:check
       - run: pnpm run validate:openapi
       - run: pnpm run test
-      - run: node --test scripts/limiter-sweep/*.test.mjs
       - run: pnpm run build
       - name: Record reproducible candidate package
         shell: bash
