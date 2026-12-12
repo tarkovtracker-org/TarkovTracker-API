@@ -31,7 +31,7 @@ sequenceDiagram
   end
   W->>SB: api_tokens lookup (token hash)
   W->>SB: supporter_entitlements tier (60s cache)
-  W->>DO: daily-read:{user_id} (utc-day anchor, retain)
+  W->>DO: daily-read:{user_id} (utc-day anchor, automatic expiry)
   alt DO unavailable
     W-->>C: 200 or 304 (fail open, no X-RateLimit-* headers)
   else daily quota denied
@@ -84,7 +84,7 @@ sequenceDiagram
    `waitUntil` is bounded by the runtime and does not provide durable or exactly-once delivery.
 4. **Tier + daily quota.** `resolveTier` reads `public.supporter_entitlements` (falling back to
    `public.supporters` only when that view is missing; cached up to 60s), then a single
-   `ApiGatewayRateLimiter` Durable Object call (`daily-{kind}:{user_id}`, UTC-day anchor, retained)
+   `ApiGatewayRateLimiter` Durable Object call (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry)
    admits or denies the request. The quota counts admitted requests — downstream Supabase failures
    do not trigger refunds. The daily quota fails open on DO unavailability.
 5. **Data fetch.** `src/handlers/progress.ts` selects the token mode's
