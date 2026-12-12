@@ -1,5 +1,6 @@
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const SCRIPT = 'api-gateway';
@@ -83,7 +84,15 @@ export async function runMaintenance(options, { request, connect }) {
   if (options.apply) await verifyIdentity(options, request);
   const receipt = { version: options.version, mode: options.apply ? 'apply' : 'dry-run', listed: page.result.length, candidates: ids.length, processed: 0, counts: {}, nextCursor: cursor };
   if (!ids.length) return receipt;
-  const connection = await connect(proxyConfig(options.account));
+  // Only opening the proxy is repeatable. A rejected runBatch may already have deleted state.
+  let connection;
+  try {
+    connection = await connect(proxyConfig(options.account));
+  } catch {
+    await sleep(1000);
+    await verifyIdentity(options, request);
+    connection = await connect(proxyConfig(options.account));
+  }
   let validatedReceipt;
   let batchError;
   try {
@@ -120,9 +129,20 @@ export async function runMaintenance(options, { request, connect }) {
 }
 export function createReadbackRequest(token, requestFetch = fetch) {
   return async (path) => {
-    const response = await requestFetch(`https://api.cloudflare.com/client/v4${path}`, {
+    const read = () => requestFetch(`https://api.cloudflare.com/client/v4${path}`, {
       headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(30_000),
     });
+    let response;
+    try {
+      response = await read();
+    } catch (error) {
+      if (!(error instanceof TypeError) && error?.name !== 'TimeoutError') throw error;
+    }
+    if (!response || ((response.status === 429 || response.status >= 500) && !response.headers.has('retry-after'))) {
+      await response?.body?.cancel();
+      await sleep(1000);
+      response = await read();
+    }
     if (!response.ok) throw new Error(`Cloudflare readback failed (${response.status})`);
     const body = await response.json();
     if (!body || body.success !== true) throw new Error('Cloudflare readback was unsuccessful');

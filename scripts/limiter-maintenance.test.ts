@@ -78,6 +78,34 @@ describe('bounded maintenance runner', () => {
     expect(f.request.mock.calls.filter(([path]) => path.endsWith('/deployments'))).toHaveLength(2);
     expect(f.request.mock.calls.find(([path]) => path.includes('/objects?'))?.[0]).toContain('limit=10&cursor=old');
   });
+  it('retries setup once with fresh identity checks and never retries an apply RPC', async () => {
+    const f = fixture();
+    f.connect.mockRejectedValueOnce(new Error('proxy unavailable'));
+    f.runBatch.mockRejectedValueOnce(new Error('unknown outcome'));
+    await expect(runMaintenance(parseOptions([...args, '--apply']), f)).rejects.toThrow('unknown outcome');
+    expect(f.request.mock.calls.filter(([path]) => path.endsWith('/deployments'))).toHaveLength(3);
+    expect(f.connect).toHaveBeenCalledTimes(2);
+    expect(f.runBatch).toHaveBeenCalledTimes(1);
+    expect(f.dispose).toHaveBeenCalledTimes(1);
+  });
+  it('checks for a rollout before reconnecting', async () => {
+    const f = fixture();
+    f.connect.mockImplementationOnce(async () => {
+      f.bodies.deployments.result.deployments[0]!.versions[0]!.percentage = 50;
+      throw new Error('proxy unavailable');
+    });
+    await expect(runMaintenance(parseOptions([...args, '--apply']), f)).rejects.toThrow('sole active deployment');
+    expect(f.connect).toHaveBeenCalledTimes(1);
+    expect(f.runBatch).not.toHaveBeenCalled();
+  });
+  it.each([429, 503, 'network'])('bounds transient read retries for %s', async status => {
+    const request = vi.fn(async () => {
+      if (status === 'network') throw new TypeError('fetch failed');
+      return new Response('', { status: Number(status) });
+    });
+    await expect(createReadbackRequest('test', request)('/test')).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
   it('stops before connecting when identity changes after inventory', async () => {
     const f = fixture();
     const dispatch = f.request.getMockImplementation()!;
