@@ -47,6 +47,19 @@ const jsonResponse = (payload: unknown, status = 200) =>
     status,
     headers: { 'content-type': 'application/json' },
   });
+function mockAccountRequest(url: string, method = 'GET'): Response {
+  const { origin, pathname } = new URL(url);
+  if (origin === BASE_ENV.SUPABASE_URL) {
+    if (method === 'GET' && pathname === '/rest/v1/supporter_entitlements') return jsonResponse([]);
+    if (method === 'POST' && pathname === '/rest/v1/rpc/record_api_usage') {
+      return jsonResponse({ ok: true });
+    }
+    if (method === 'POST' && pathname === '/rest/v1/rpc/record_api_request_activity') {
+      return new Response(null, { status: 204 });
+    }
+  }
+  return new Response('Not Found', { status: 404 });
+}
 type MergeRpcPayload = {
   p_user_id: string;
   p_field: 'pvp_data' | 'pve_data' | 'seasonal_data';
@@ -251,9 +264,10 @@ const createBaseFetchMock = ({
     if (url === `https://json.tarkov.dev/${apiGameMode}/hideout`) {
       return jsonResponse({ data: { stash: { id: 'stash', levels: [] } } });
     }
-    return new Response('Not Found', { status: 404 });
+    return mockAccountRequest(url, init?.method);
   });
 beforeEach(() => {
+  deleteMemoryCache('tier:user-1');
   deleteMemoryCache('user-display:user-1');
   deleteMemoryCache('user-display:user-2');
   catalogMemoryCache.delete('tarkov:tasks:regular');
@@ -1502,7 +1516,7 @@ describe('api-gateway', () => {
     expect(mergeStore.data.level).toBe(5);
   });
   it('returns progress for valid token', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/rest/v1/api_tokens')) {
@@ -1578,7 +1592,7 @@ describe('api-gateway', () => {
           },
         });
       }
-      return new Response('Not Found', { status: 404 });
+      return mockAccountRequest(url, init?.method);
     });
     vi.stubGlobal('fetch', fetchMock);
     const res = await worker.fetch(
