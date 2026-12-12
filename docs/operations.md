@@ -224,6 +224,9 @@ cannot be consumed by a later queued run.
 GitHub's run retry buttons are intentionally no-ops for cleanup. Use a new manual dispatch with a
 reviewed handoff for its new run number.
 
+The CLI retries a failed proxy setup once after rechecking identity. It retries a network timeout,
+fetch failure, or HTTP 429/5xx read once unless the provider specifies a retry delay. It never
+automatically repeats a maintenance RPC after a missing response.
 Each slice uses the normal bounded maintenance CLI. It validates the pinned deployment, dry-runs
 before each apply, and checks API and Pages health before advancing. Each verification requires
 successful authenticated reads and writes in the preceding 30 minutes. This allows quiet batches
