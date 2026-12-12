@@ -1,9 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './types';
 import { logger } from './utils/logger';
-import {
-  assertMaintenanceVersion, inspectLimiterState, type LimiterMaintenanceOptions, type LimiterStateCategory,
-} from './limiterMaintenance';
 type RateLimitAnchor = 'utc-day';
 type RateLimitOptions = {
   anchor?: RateLimitAnchor;
@@ -106,45 +103,11 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
   }
-  // Includes ordinary requests and alarms: a maintenance read/delete must never
-  // interleave with a quota consumption or leave an old in-memory counter behind.
+  // Serialize quota consumption with alarm cleanup so a late alarm cannot erase a new window.
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pending.then(operation);
     this.pending = result.catch(() => {});
     return result;
-  }
-  async maintainExpiredState(options: LimiterMaintenanceOptions): Promise<{
-    category: LimiterStateCategory;
-    status: 'empty' | 'unknown' | 'extra-storage' | 'active' | 'eligible' | 'deleted';
-  }> {
-    // A service binding and this object may run different builds during deployment.
-    assertMaintenanceVersion(options, this.env.CF_VERSION_METADATA?.id);
-    return this.exclusive(async () => {
-      // Read storage directly, never load()/fetch(): dry-run cannot consume quota,
-      // change the cache, write state, or schedule/cancel an alarm.
-      const entries = await this.ctx.storage.list<unknown>({ limit: 2 });
-      if (entries.size > 0 && (entries.size !== 1 || !entries.has('state'))) {
-        return { category: 'unknown', status: 'extra-storage' };
-      }
-      const inspection = entries.size === 0
-        ? { category: 'unknown', status: 'empty' } as const
-        : inspectLimiterState(entries.get('state'), Date.now());
-      if (inspection.status === 'unknown') return { category: inspection.category, status: 'unknown' };
-      // Read only the SQL catalog, never Cloudflare's internal KV table contents.
-      // deleteAll also deletes SQL tables, so any unfamiliar schema must be kept.
-      const tables = this.ctx.storage.sql.exec<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE name NOT IN ('_cf_KV', '_cf_METADATA') LIMIT 1"
-      ).toArray();
-      if (tables.length) return { category: inspection.category, status: 'extra-storage' };
-      if (inspection.status === 'empty') return inspection;
-      if (inspection.status === 'active') return { category: inspection.category, status: 'active' };
-      if (options.apply !== true) return { category: inspection.category, status: 'eligible' };
-      this.data = undefined;
-      this.loaded = false;
-      await this.ctx.storage.deleteAlarm();
-      await this.ctx.storage.deleteAll();
-      return { category: inspection.category, status: 'deleted' };
-    });
   }
   private json(body: RateLimitResponse): Response {
     return new Response(JSON.stringify(body), {
