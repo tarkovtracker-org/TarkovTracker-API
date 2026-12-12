@@ -25,10 +25,6 @@ export interface ApiToken {
 export type Permission = 'GP' | 'TP' | 'WP';
 // Task status for updates
 export type TaskState = 'active' | 'completed' | 'uncompleted' | 'failed';
-export interface ApiTaskUpdate {
-  id: string;
-  state: TaskState;
-}
 export interface ApiUpdateMeta {
   id: string;
   at: number;
