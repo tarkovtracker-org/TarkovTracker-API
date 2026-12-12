@@ -431,6 +431,33 @@ describe('daily quota and abuse gate', () => {
     vi.restoreAllMocks();
   });
   const midnight = Date.parse('2026-07-06T00:00:00Z');
+  it.each(['read', 'write'])('expires daily %s storage without resetting an active quota', async (kind) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(midnight - 5000);
+    const state = makeState();
+    // An existing retained counter must keep its usage when automatic expiry starts.
+    await state.storage.put('state', { count: 1, resetAt: midnight, windowSec: 86400, anchor: 'utc-day' });
+    const limiter = new ApiGatewayRateLimiter(state, {} as Env);
+    const env = {
+      API_GATEWAY_LIMITER: {
+        idFromName: (name: string) => name,
+        get: () => ({ fetch: (url: string, init: RequestInit) => limiter.fetch(new Request(url, init)) }),
+      },
+    } as unknown as Env;
+    const consume = () => rateLimit(env, 'daily-' + kind + ':test', 2, 86400, { anchor: 'utc-day' });
+    expect(await consume()).toMatchObject({ allowed: true, remaining: 0, resetAt: midnight });
+    expect(await consume()).toMatchObject({ allowed: false, remaining: 0 });
+    expect(await state.storage.getAlarm()).toBe(midnight + 1000);
+    clock.mockReturnValue(midnight + 500);
+    expect(await consume()).toMatchObject({ allowed: true, remaining: 1, resetAt: midnight + DAY_MS });
+    clock.mockReturnValue(midnight + 1000);
+    await limiter.alarm();
+    expect(await state.storage.getAlarm()).toBe(midnight + DAY_MS + 1000);
+    expect(await consume()).toMatchObject({ allowed: true, remaining: 0 });
+    clock.mockReturnValue(midnight + DAY_MS + 1000);
+    await limiter.alarm();
+    expect(await state.storage.get('state')).toBeUndefined();
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
   const quotaEnvironment = (allowed: boolean, resetAt: number): Env => ({
     API_GATEWAY_LIMITER: makeCapturingLimiter([], () => ({
       allowed,
@@ -498,8 +525,8 @@ describe('daily quota and abuse gate', () => {
       limit: TIER_LIMITS.free.readsPerDay,
       windowSec: 86400,
       anchor: 'utc-day',
-      retain: true,
     });
+    expect(calls[0].body).not.toHaveProperty('retain');
   });
   it('applies paid-tier limits from the entitlement view', async () => {
     const calls: LimiterCall[] = [];

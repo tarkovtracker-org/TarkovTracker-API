@@ -246,7 +246,6 @@ function limiterRequest(
       limit,
       windowSec,
       anchor: options?.anchor,
-      retain: true,
     }),
     signal,
   };
