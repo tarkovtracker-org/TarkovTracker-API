@@ -401,6 +401,25 @@ const getYamlPlainScalarLines = (lines, filePath) => {
   let flowQuote = null;
   let rootContinuationIndent = null;
   const isStructural = (line) => /^\s*(?:[-?](?:\s|$)|[^#\n:]+:\s*|:\s*|---|\.\.\.)/.test(line);
+  const protectContinuations = (index, headerIndent) => {
+    for (let next = index + 1; next < lines.length; next += 1) {
+      const candidate = lines[next];
+      if (/^[\t \r]*$/.test(candidate)) {
+        const following = lines.slice(next + 1).find((entry) => !/^[\t \r]*$/.test(entry));
+        if (
+          following &&
+          following.match(/^[\t ]*/)[0].length > headerIndent &&
+          !isStructural(following)
+        ) {
+          protectedLines.add(next);
+        }
+        continue;
+      }
+      const indent = candidate.match(/^\s*/)[0].length;
+      if (indent <= headerIndent || isStructural(candidate)) break;
+      protectedLines.add(next);
+    }
+  };
   const updateFlowContext = (line) => {
     for (let position = 0; position < line.length; position += 1) {
       const character = line[position];
@@ -445,26 +464,7 @@ const getYamlPlainScalarLines = (lines, filePath) => {
     const match = line.match(/^(\s*)(?:[^\n:]+:\s*|:\s*|[-]\s*)(.*)$/);
     if (!match || !match[2]) {
       const bareSequence = line.match(/^(\s*)-\s*(?:#.*)?$/);
-      if (bareSequence) {
-        const headerIndent = bareSequence[1].length;
-        for (let next = index + 1; next < lines.length; next += 1) {
-          const candidate = lines[next];
-          if (/^[\t \r]*$/.test(candidate)) {
-            const following = lines.slice(next + 1).find((entry) => !/^[\t \r]*$/.test(entry));
-            if (
-              following &&
-              following.match(/^[\t ]*/)[0].length > headerIndent &&
-              !isStructural(following)
-            ) {
-              protectedLines.add(next);
-            }
-            continue;
-          }
-          const candidateIndent = candidate.match(/^\s*/)[0].length;
-          if (candidateIndent <= headerIndent || isStructural(candidate)) break;
-          protectedLines.add(next);
-        }
-      }
+      if (bareSequence) protectContinuations(index, bareSequence[1].length);
       updateFlowContext(line);
       continue;
     }
@@ -481,25 +481,7 @@ const getYamlPlainScalarLines = (lines, filePath) => {
       updateFlowContext(line);
       continue;
     }
-    const headerIndent = match[1].length;
-    for (let next = index + 1; next < lines.length; next += 1) {
-      const candidate = lines[next];
-      if (/^[\t \r]*$/.test(candidate)) {
-        const following = lines.slice(next + 1).find((entry) => !/^[\t \r]*$/.test(entry));
-        if (
-          following &&
-          following.match(/^[\t ]*/)[0].length > headerIndent &&
-          !isStructural(following)
-        ) {
-          protectedLines.add(next);
-        }
-        continue;
-      }
-      const indent = candidate.match(/^\s*/)[0].length;
-      if (indent <= headerIndent) break;
-      if (isStructural(candidate)) break;
-      protectedLines.add(next);
-    }
+    protectContinuations(index, match[1].length);
     updateFlowContext(line);
   }
   return protectedLines;
