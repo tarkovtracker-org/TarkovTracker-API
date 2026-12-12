@@ -26,7 +26,7 @@ flowchart LR
   `ABUSE_GATE_PERIOD_SEC` in `src/limits.ts`.
 - **Daily quota.** At most one `ApiGatewayRateLimiter` Durable Object call per request (none when
   the abuse gate or token checks reject it first), keyed
-  `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, retained state. Limits are
+  `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, automatic expiry. Limits are
   `TIER_LIMITS` in `src/limits.ts`. A unit is consumed when an authenticated request is admitted;
   downstream failures are not refunded. There is no burst bucket, IP backstop or refund
   reconciliation; reintroducing any of them is a regression.
@@ -86,11 +86,15 @@ alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/
 
 | Store                   | Retention                                                                                                                                            |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DO ephemeral keys       | Self-clean with alarms at `resetAt + 1s` (Pages keys).                                                                                               |
-| DO retained keys        | Expire by window logic.                                                                                                                              |
+| Pages limiter keys      | Self-clean with alarms at `resetAt + 1s`.                                                                                                            |
+| Daily API quota keys    | Reset at UTC midnight. An alarm one second later removes expired state and preserves a newer window.                                                 |
 | Legacy burst/IP DO keys | Orphaned by the daily-quota refactor (no cleanup alarms); staged cleanup is [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16). |
 | `api_usage_daily`       | 180 days, nightly pg_cron job owned by TarkovTracker `supabase/`.                                                                                    |
 | `api_request_activity` | 30 days, enforced by the hourly `api-request-activity-cleanup` job owned by TarkovTracker. |
+
+Daily requests use the same alarm path as Pages. Accessing an existing daily key schedules cleanup
+without resetting its current count. Untouched legacy keys without alarms do not expire from storage
+just because the Worker has been updated.
 
 ## Expired-state maintenance (#16)
 
