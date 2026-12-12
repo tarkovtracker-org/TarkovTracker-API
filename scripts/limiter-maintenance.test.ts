@@ -106,6 +106,33 @@ describe('bounded maintenance runner', () => {
     await expect(createReadbackRequest('test', request)('/test')).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(2);
   });
+  it('retries a 503 even when the failed response stream cannot be canceled', async () => {
+    const body = new ReadableStream({ start(controller) { controller.error(new Error('closed')); } });
+    const request = vi.fn(async () => Response.json({ success: true }))
+      .mockResolvedValueOnce(new Response(body, { status: 503 }));
+    await expect(createReadbackRequest('test', request)('/test')).resolves.toEqual({ success: true });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it('recovers from a network failure while reading a response body', async () => {
+    const interrupted = new Response('{}');
+    vi.spyOn(interrupted, 'json').mockRejectedValueOnce(new TypeError('terminated'));
+    const request = vi.fn(async () => Response.json({ success: true })).mockResolvedValueOnce(interrupted);
+    await expect(createReadbackRequest('test', request)('/test')).resolves.toEqual({ success: true });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it('shares the read budget across the entire preflight', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const fetcher = vi.fn(async () => Response.json({ success: true }));
+      const read = createReadbackRequest('test', fetcher);
+      await read('/first');
+      clock.mockReturnValue(91_001);
+      await expect(read('/second')).rejects.toThrow('budget');
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('stops before connecting when identity changes after inventory', async () => {
     const f = fixture();
     const dispatch = f.request.getMockImplementation()!;

@@ -128,25 +128,31 @@ export async function runMaintenance(options, { request, connect }) {
   return validatedReceipt;
 }
 export function createReadbackRequest(token, requestFetch = fetch) {
+  // Leave half of the hosted subprocess timeout for the proxy, RPC and shutdown.
+  const deadline = Date.now() + 90_000;
   return async (path) => {
-    const read = () => requestFetch(`https://api.cloudflare.com/client/v4${path}`, {
-      headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(30_000),
-    });
-    let response;
-    try {
-      response = await read();
-    } catch (error) {
-      if (!(error instanceof TypeError) && error?.name !== 'TimeoutError') throw error;
-    }
-    if (!response || ((response.status === 429 || response.status >= 500) && !response.headers.has('retry-after'))) {
-      await response?.body?.cancel();
+    for (let attempt = 0; ; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('Cloudflare read budget exhausted');
+      try {
+        const response = await requestFetch(`https://api.cloudflare.com/client/v4${path}`, {
+          headers: { Authorization: `Bearer ${token}` }, redirect: 'error',
+          signal: AbortSignal.timeout(Math.min(30_000, remaining)),
+        });
+        if (response.ok) {
+          const body = await response.json();
+          if (!body || body.success !== true) throw new Error('Cloudflare readback was unsuccessful');
+          return body;
+        }
+        if (attempt || (response.status !== 429 && response.status < 500) || response.headers.has('retry-after')) {
+          throw new Error(`Cloudflare readback failed (${response.status})`);
+        }
+        await response.body?.cancel().catch(() => {});
+      } catch (error) {
+        if (attempt || (!(error instanceof TypeError) && error?.name !== 'TimeoutError')) throw error;
+      }
       await sleep(1000);
-      response = await read();
     }
-    if (!response.ok) throw new Error(`Cloudflare readback failed (${response.status})`);
-    const body = await response.json();
-    if (!body || body.success !== true) throw new Error('Cloudflare readback was unsuccessful');
-    return body;
   };
 }
 async function main() {
