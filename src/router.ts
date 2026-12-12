@@ -1,6 +1,7 @@
 import { CatalogUnavailableError } from './services/catalog-error';
 import { extractBearerToken } from './auth';
-import { authenticateAndRateLimit, type QuotaDecision } from './authentication';
+import { authenticateAndRateLimit } from './authentication';
+import type { AuthenticationContext, QuotaDecision } from './authentication';
 import { recordRequestActivity, type ActivityEndpoint } from './services/request-activity';
 import {
   handleGetProgress,
@@ -39,7 +40,6 @@ function isConfiguredApiHost(hostname: string, configuredHost?: string): boolean
   const expected = (configuredHost || 'api.tarkovtracker.org').trim().toLowerCase();
   return host === expected || isLoopbackHost(host);
 }
-type Action = 'progress-read' | 'progress-write' | 'token-info';
 type RouteContext = {
   apiPath: string;
   rlHeaders?: Record<string, string>;
@@ -119,7 +119,7 @@ function publicResponse(
 async function authorize(
   context: RouteContext,
   permission: Permission,
-  action: Action,
+  action: AuthenticationContext['action'],
   endpoint: ActivityEndpoint
 ): Promise<AuthResult> {
   const result = await authenticateAndRateLimit({
