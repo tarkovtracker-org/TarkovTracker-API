@@ -138,6 +138,33 @@ describe('private projection reuse', () => {
     expect(revisions).toEqual([null, 'v1', 'v1', 'v1', 'v1', 'v2', null]);
     expect(calls).toHaveLength(7);
   });
+  it('skips oversized RPC bodies without dropping live availability checks', async () => {
+    const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
+    vi.mocked(getTaskIdAliases).mockResolvedValue(emptyTaskIdAliases().modes.regular);
+    vi.mocked(getTasks).mockResolvedValue([]);
+    vi.mocked(getHideoutStations).mockResolvedValue([]);
+    const known: unknown[] = [];
+    let projections = 0;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (String(url).endsWith('/_internal/map-quest-availability')) {
+        projections++;
+        return Response.json({ activeTaskIds: [] });
+      }
+      known.push(JSON.parse(String(init.body)).p_known_revision);
+      return Response.json({
+        game_edition: 1,
+        revision: 'large',
+        unchanged: false,
+        progress_data: { displayName: 'Player', level: 10, padding: 'x'.repeat(200_000) },
+      });
+    });
+    const account = { ...token, user_id: 'oversized' };
+    const first = await handleRevisionedGetProgress(configured, account, null);
+    const next = await handleRevisionedGetProgress(configured, account, first.etag);
+    expect(next.etag).toBe(first.etag);
+    expect(known).toEqual([null, null]);
+    expect(projections).toBe(2);
+  });
   it('refreshes member data and never reuses a removed teammate', async () => {
     vi.mocked(getTaskIdAliases).mockResolvedValue(emptyTaskIdAliases().modes.regular);
     vi.mocked(getTasks).mockResolvedValue([]);

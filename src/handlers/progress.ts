@@ -12,7 +12,12 @@ import { hasMaterializedProgress } from '@tarkovtracker/progress-contracts/modeP
 import { getTasks, getHideoutStations } from '../services/tarkov';
 import { etagMatches, prepareReadRepresentation } from '../responses';
 import type { ReadRepresentation, UnchangedRead } from '../responses';
-import { fetchMapAvailableTaskIds, mapTaskProgress } from '../services/map-availability';
+import {
+  fetchMapAvailableTaskIds,
+  mapAvailabilityBody,
+  mapTaskProgress,
+  requestAvailability,
+} from '../services/map-availability';
 import { readApiProgress } from '../services/read-api-progress';
 import {
   discardSupabaseBody,
@@ -311,19 +316,33 @@ function rememberProgressValidator(key: string, validator: ProgressValidator): v
 }
 // Only data, never credentials, Response objects or pending requests, crosses requests.
 type MapRead = ProgressValidator & {
-  progressText: string;
+  sourceText: string;
+  mapBody: string;
   activeText: string;
   representation: ReadRepresentation;
 };
 const mapReads = new Map<string, MapRead>();
-function rememberMapRead(key: string, entry: MapRead): void {
+const MAX_MAP_BYTES = 4 * 1024 * 1024;
+let retainedBytes = 0;
+function mapReadBytes(entry: MapRead): number {
+  const chars = entry.sourceText.length + entry.mapBody.length + entry.activeText.length;
+  return chars * 2 + entry.representation.payload.byteLength;
+}
+function forgetMapRead(key: string): void {
+  const previous = mapReads.get(key);
+  if (previous) retainedBytes -= mapReadBytes(previous);
   mapReads.delete(key);
-  const bytes = (entry.progressText.length + entry.activeText.length) * 2;
-  if (bytes + entry.representation.payload.byteLength > MAX_PROGRESS_READ_BYTES) return;
-  if (mapReads.size >= MAX_PROGRESS_READS) {
+}
+function rememberMapRead(key: string, entry: MapRead): void {
+  forgetMapRead(key);
+  const bytes = mapReadBytes(entry);
+  if (bytes > 384 * 1024) return;
+  while (mapReads.size >= MAX_PROGRESS_READS || retainedBytes + bytes > MAX_MAP_BYTES) {
     const oldest = mapReads.keys().next();
-    if (!oldest.done) mapReads.delete(oldest.value);
+    if (oldest.done) return;
+    forgetMapRead(oldest.value);
   }
+  retainedBytes += bytes;
   mapReads.set(key, entry);
 }
 export async function handleRevisionedGetProgress(
@@ -368,15 +387,21 @@ export async function handleRevisionedGetProgress(
       : candidateName;
   const inputs = { ...catalog, gameEdition: snapshot.game_edition, fallbackDisplayName };
   if (withMap) {
-    const progressData = hit
-      ? JSON.parse(hit.progressText) as UserProgressModeRow['progress_data']
-      : rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
+    let progressData = !hit && rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
+    const mapBody = hit?.mapBody ?? mapAvailabilityBody(userId, gameMode, inputs.gameEdition, progressData);
     // Preferences, catalog rules and time gates change independently of the player revision.
-    const available = await fetchMapAvailableTaskIds(env, userId, gameMode, inputs.gameEdition, progressData);
+    const available = await requestAvailability(env, mapBody);
     const activeText = JSON.stringify(available ? [...available] : null);
     if (hit && available && activeText === hit.activeText) {
       rememberMapRead(key, hit);
       return hit.representation;
+    }
+    if (hit) {
+      // Only reparse the original RPC response if live gates changed or went offline.
+      const row = JSON.parse(hit.sourceText) as Pick<UserProgressModeRow, 'progress_data'>;
+      progressData = row.progress_data && hasMaterializedProgress(row.progress_data)
+        ? reconcileTaskIdentities(row.progress_data, aliases)
+        : null;
     }
     const representation = await renderProgress(progressData, userId, inputs, available);
     if (available && snapshot.revision) {
@@ -384,13 +409,14 @@ export async function handleRevisionedGetProgress(
         ...inputs,
         revision: snapshot.revision,
         hasDisplayName,
-        progressText: hit?.progressText ?? JSON.stringify(progressData),
+        sourceText: hit?.sourceText ?? snapshot.sourceText,
+        mapBody,
         activeText,
         representation,
         etag: representation.etag,
       });
     } else {
-      mapReads.delete(key);
+      forgetMapRead(key);
     }
     return representation;
   }

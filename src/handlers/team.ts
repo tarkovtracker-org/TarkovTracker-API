@@ -42,9 +42,9 @@ const buildProgressResponse = (
 const fetchUserModeRow = async (
   env: Env,
   userId: string,
-  gameMode: GameMode,
-  seasonNumber: number
+  gameMode: GameMode
 ): Promise<UserProgressModeRow> => {
+  const seasonNumber = await getGameModeSeasonNumber(env, gameMode);
   const editionSelect = 'user_id,game_edition';
   const progressPath = `/rest/v1/user_game_mode_progress?user_id=eq.${userId}&game_mode=eq.${gameMode}&season_number=eq.${seasonNumber}&select=user_id,progress_data&limit=1` as const;
   const editionPath = `/rest/v1/user_progress?user_id=eq.${userId}&select=${editionSelect}&limit=1` as const;
@@ -66,70 +66,36 @@ const transformUserModeRow = async (
   env: Env,
   row: UserProgressModeRow,
   userId: string,
-  gameMode: GameMode,
-  seasonNumber: number
+  gameMode: GameMode
 ): Promise<ProgressResponseData> => {
   const [tasks, hideoutStations, aliases] = await Promise.all([
     getTasks(gameMode),
     getHideoutStations(gameMode),
     getTaskIdAliases(env, gameMode),
   ]);
-  return buildProgressData(env, row, userId, gameMode, seasonNumber, tasks, hideoutStations, aliases);
+  return buildProgressData(env, row, userId, tasks, hideoutStations, aliases);
 };
-// Membership and source rows are read before this cache. Never retain a team roster.
-type MemberProjection = {
-  tasks: Awaited<ReturnType<typeof getTasks>>;
-  hideoutStations: Awaited<ReturnType<typeof getHideoutStations>>;
-  aliases: TaskIdAliasMapping;
-  input: string;
-  output: string;
-};
-const memberProjections = new Map<string, MemberProjection>();
 const buildProgressData = async (
   env: Env,
   row: UserProgressModeRow,
   userId: string,
-  gameMode: GameMode,
-  seasonNumber: number,
   tasks: Awaited<ReturnType<typeof getTasks>>,
   hideoutStations: Awaited<ReturnType<typeof getHideoutStations>>,
   aliases: TaskIdAliasMapping
 ): Promise<ProgressResponseData> => {
   const rawProgress = extractGameModeData(row);
+  const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
   const storedDisplayName =
-    typeof rawProgress?.displayName === 'string' ? rawProgress.displayName.trim() : '';
+    typeof progressData?.displayName === 'string' ? progressData.displayName.trim() : '';
   const fallbackDisplayName = storedDisplayName || (await getUserDisplayName(env, userId));
-  const key = JSON.stringify([env.SUPABASE_URL, userId, gameMode, seasonNumber]);
-  const input = JSON.stringify([row.game_edition, fallbackDisplayName, rawProgress]);
-  const previous = memberProjections.get(key);
-  if (
-    previous?.tasks === tasks &&
-    previous.hideoutStations === hideoutStations &&
-    previous.aliases === aliases &&
-    previous.input === input
-  ) {
-    return JSON.parse(previous.output) as ProgressResponseData;
-  }
-  const data = transformProgress(
-    rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null,
+  return transformProgress(
+    progressData,
     userId,
     row.game_edition ?? 1,
     tasks,
     hideoutStations,
     fallbackDisplayName
   );
-  memberProjections.delete(key);
-  const maxChars = 64 * 1024;
-  if (input.length > maxChars) return data;
-  const output = JSON.stringify(data);
-  if (input.length + output.length <= maxChars) {
-    if (memberProjections.size >= 32) {
-      const oldest = memberProjections.keys().next();
-      if (!oldest.done) memberProjections.delete(oldest.value);
-    }
-    memberProjections.set(key, { tasks, hideoutStations, aliases, input, output });
-  }
-  return data;
 };
 /**
  * Handle GET /api/team/progress - Return team progress
@@ -188,7 +154,7 @@ export async function handleGetTeamProgress(
           ? progressRow!.progress_data
           : null,
       };
-      return buildProgressData(env, row, memberId, gameMode, seasonNumber, tasks, hideoutStations, aliases);
+      return buildProgressData(env, row, memberId, tasks, hideoutStations, aliases);
     })
   );
   return {
@@ -207,8 +173,7 @@ async function getSoloProgress(
   token: ApiToken,
   gameMode: GameMode
 ): Promise<TeamProgressResponse> {
-  const season = await getGameModeSeasonNumber(env, gameMode);
-  const row = await fetchUserModeRow(env, token.user_id, gameMode, season);
-  const data = await transformUserModeRow(env, row, token.user_id, gameMode, season);
+  const row = await fetchUserModeRow(env, token.user_id, gameMode);
+  const data = await transformUserModeRow(env, row, token.user_id, gameMode);
   return buildProgressResponse(token.user_id, [data]);
 }

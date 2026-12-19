@@ -170,11 +170,12 @@ and no `active` flags.
 
 The Worker asks Tracker on every personal request, including conditional reads. With revision
 reads enabled, the RPC checks the current revision and edition before the Worker reuses a
-reconciled snapshot. It also rechecks the fallback display name, aliases and public catalogs.
+previous availability request body. It also rechecks the fallback display name, aliases and public catalogs.
 Only an identical ordered set of active IDs permits reuse of the private payload and ETag.
 A changed projection rebuilds the response. An outage clears the entry and returns saved
 progress without active flags. The isolate holds at most 32 such entries, each limited to
-128 KiB of serialized progress, active IDs and payload. No credentials or request headers
+384 KiB of RPC text, availability request text, active IDs and payload (4 MiB total).
+Changed gates or outages reparse the original snapshot. No credentials or request headers
 are retained.
 
 ### Invariants
@@ -236,10 +237,7 @@ are retained.
   `read_api_progress` RPC to compare the row revision and edition without returning the progress
   JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
   invalidated validators use the full data from the same RPC and regenerate the payload ETag.
-  Team reads always reload membership, member rows and editions. Each isolate keeps up to
-  32 member projections (128 KiB of serialized input and output each), keyed by database,
-  member, mode and season. Reuse requires identical progress, edition, display name and
-  catalog/alias snapshots. No team roster or assembled team response is cached.
+  Team reads use the existing path without a projection cache.
 - Read responses are `private` (token-scoped) — no shared/edge caching of authenticated progress.
 - The ETag digest and the gzip decision both derive from the same serialized UTF-8 payload bytes,
   so the validator and the payload can never disagree. The wire body is those bytes uncompressed,

@@ -26,17 +26,14 @@ async function readAvailabilityIds(response: Response): Promise<unknown> {
     reader.releaseLock();
   }
 }
-export async function fetchMapAvailableTaskIds(
-  env: Env,
+export function mapAvailabilityBody(
   userId: string,
   mode: GameMode,
   gameEdition: number,
   progressData: UserProgressData | null
-): Promise<Set<string> | null> {
-  const token = env.MAP_AVAILABILITY_SERVICE_TOKEN;
-  if (!token) return null;
+): string {
   const progress = progressData as (UserProgressData & { storyChapters?: unknown }) | null;
-  const body = JSON.stringify({
+  return JSON.stringify({
     userId,
     mode,
     gameEdition,
@@ -50,6 +47,20 @@ export async function fetchMapAvailableTaskIds(
       storyChapters: progress?.storyChapters,
     },
   });
+}
+export async function fetchMapAvailableTaskIds(
+  env: Env,
+  userId: string,
+  mode: GameMode,
+  gameEdition: number,
+  progressData: UserProgressData | null
+): Promise<Set<string> | null> {
+  if (!env.MAP_AVAILABILITY_SERVICE_TOKEN) return null;
+  return requestAvailability(env, mapAvailabilityBody(userId, mode, gameEdition, progressData));
+}
+export async function requestAvailability(env: Env, body: string): Promise<Set<string> | null> {
+  const token = env.MAP_AVAILABILITY_SERVICE_TOKEN;
+  if (!token) return null;
   if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) return null;
   try {
     const response = await fetch(TRACKER_ENDPOINT, {
