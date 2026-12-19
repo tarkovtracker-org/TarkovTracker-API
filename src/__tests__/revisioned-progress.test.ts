@@ -1,6 +1,7 @@
 import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAliases';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRevisionedGetProgress } from '../handlers/progress';
+import { handleGetTeamProgress } from '../handlers/team';
 import { conditionalReadResponse } from '../responses';
 import { readApiProgress } from '../services/read-api-progress';
 import { getTaskIdAliases } from '../services/task-id-aliases';
@@ -89,5 +90,77 @@ describe('revisioned progress validation', () => {
     });
     // Identical catalog refreshes still use the normal ETag after a full read.
     expect(knownRevisions).toEqual([null, 'current', null, null, null, null]);
+  });
+});
+describe('private projection reuse', () => {
+  it.each(['pvp', 'pve', 'seasonal'] as const)('revalidates live map gates in %s', async (mode) => {
+    const account = { ...token, user_id: 'map-' + mode, game_mode: mode };
+    const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
+    vi.mocked(getTaskIdAliases).mockResolvedValue(emptyTaskIdAliases().modes.regular);
+    vi.mocked(getTasks).mockResolvedValue([]);
+    vi.mocked(getHideoutStations).mockResolvedValue([]);
+    let ids: string[] | null = ['a', 'b'];
+    let revision = 'v1';
+    const revisions: (string | null)[] = [];
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (String(url).includes('get_active_season_number')) return Response.json(1);
+      if (String(url).endsWith('/_internal/map-quest-availability')) {
+        calls.push(String(init.body));
+        return ids ? Response.json({ activeTaskIds: ids }) : new Response(null, { status: 503 });
+      }
+      const known = JSON.parse(String(init.body)).p_known_revision;
+      revisions.push(known);
+      return Response.json({
+        game_edition: 1,
+        revision,
+        unchanged: known === revision,
+        progress_data: known === revision ? null : { displayName: 'Player', level: revision === 'v1' ? 10 : 11 },
+      });
+    });
+    const read = (etag: string | null) => handleRevisionedGetProgress(configured, account, etag);
+    const first = await read(null);
+    const repeat = await read(first.etag);
+    expect(repeat).toBe(first);
+    expect(await read(null)).toBe(first);
+    ids = ['b', 'a'];
+    const reordered = await read(first.etag);
+    expect(reordered.etag).not.toBe(first.etag);
+    expect(new Set(calls).size).toBe(1);
+    revision = 'v2';
+    const changed = await read(reordered.etag);
+    expect(changed.etag).not.toBe(reordered.etag);
+    ids = null;
+    const outage = await read(changed.etag);
+    expect(outage.etag).not.toBe(changed.etag);
+    ids = ['b', 'a'];
+    expect((await read(outage.etag)).etag).toBe(changed.etag);
+    expect(revisions).toEqual([null, 'v1', 'v1', 'v1', 'v1', 'v2', null]);
+    expect(calls).toHaveLength(7);
+  });
+  it('refreshes member data and never reuses a removed teammate', async () => {
+    vi.mocked(getTaskIdAliases).mockResolvedValue(emptyTaskIdAliases().modes.regular);
+    vi.mocked(getTasks).mockResolvedValue([]);
+    vi.mocked(getHideoutStations).mockResolvedValue([]);
+    let members = ['other', token.user_id];
+    let level = 10;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('team_memberships?user_id')) return Response.json([{ team_id: 'team' }]);
+      if (url.includes('team_memberships?team_id'))
+        return Response.json(members.map((user_id) => ({ user_id })));
+      if (url.includes('user_game_mode_progress'))
+        return Response.json(members.map((user_id) => ({
+          user_id, progress_data: { level, displayName: user_id },
+        })));
+      if (url.includes('user_progress')) return Response.json([]);
+      throw new Error('Unexpected team lookup');
+    });
+    const read = async () => (await handleGetTeamProgress(env, token, 'pvp')).data;
+    const first = await read();
+    expect(first).toHaveLength(2);
+    expect(await read()).toEqual(first);
+    level = 12;
+    members = [token.user_id];
+    expect(await read()).toMatchObject([{ userId: token.user_id, playerLevel: 12 }]);
   });
 });

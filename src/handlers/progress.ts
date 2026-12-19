@@ -234,11 +234,19 @@ async function buildProgressRead(
   rawProgress: UserProgressModeRow['progress_data'],
   userId: string,
   gameMode: GameMode,
-  { aliases, gameEdition, tasks, hideout, fallbackDisplayName }: ProgressViewInputs,
+  inputs: ProgressViewInputs,
   env: Env
 ): Promise<ReadRepresentation> {
-  const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
-  const available = await fetchMapAvailableTaskIds(env, userId, gameMode, gameEdition, progressData);
+  const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, inputs.aliases) : null;
+  const available = await fetchMapAvailableTaskIds(env, userId, gameMode, inputs.gameEdition, progressData);
+  return renderProgress(progressData, userId, inputs, available);
+}
+function renderProgress(
+  progressData: UserProgressModeRow['progress_data'],
+  userId: string,
+  { gameEdition, tasks, hideout, fallbackDisplayName }: ProgressViewInputs,
+  available: ReadonlySet<string> | null
+): Promise<ReadRepresentation> {
   const data = transformProgress(
     progressData,
     userId,
@@ -301,6 +309,23 @@ function rememberProgressValidator(key: string, validator: ProgressValidator): v
   }
   progressValidators.set(key, validator);
 }
+// Only data, never credentials, Response objects or pending requests, crosses requests.
+type MapRead = ProgressValidator & {
+  progressText: string;
+  activeText: string;
+  representation: ReadRepresentation;
+};
+const mapReads = new Map<string, MapRead>();
+function rememberMapRead(key: string, entry: MapRead): void {
+  mapReads.delete(key);
+  const bytes = (entry.progressText.length + entry.activeText.length) * 2;
+  if (bytes + entry.representation.payload.byteLength > MAX_PROGRESS_READ_BYTES) return;
+  if (mapReads.size >= MAX_PROGRESS_READS) {
+    const oldest = mapReads.keys().next();
+    if (!oldest.done) mapReads.delete(oldest.value);
+  }
+  mapReads.set(key, entry);
+}
 export async function handleRevisionedGetProgress(
   env: Env,
   token: ApiToken,
@@ -309,8 +334,9 @@ export async function handleRevisionedGetProgress(
   const { user_id: userId, game_mode: gameMode } = token;
   const season = await getGameModeSeasonNumber(env, gameMode);
   const key = JSON.stringify([env.SUPABASE_URL, userId, gameMode, season]);
-  // The progress revision cannot track changes to gates or preferences on the Tracker server.
-  const previous = env.MAP_AVAILABILITY_SERVICE_TOKEN ? undefined : progressValidators.get(key);
+  const withMap = Boolean(env.MAP_AVAILABILITY_SERVICE_TOKEN);
+  const mapEntry = withMap ? mapReads.get(key) : undefined;
+  const previous = withMap ? mapEntry : progressValidators.get(key);
   const [aliases, tasks, hideout] = await Promise.all([
     getTaskIdAliases(env, gameMode),
     getTasks(gameMode),
@@ -319,8 +345,7 @@ export async function handleRevisionedGetProgress(
   const catalog = { aliases, tasks, hideout };
   const candidate =
     previous &&
-    ifNoneMatch?.trim() !== '*' &&
-    etagMatches(ifNoneMatch, previous.etag) &&
+    (withMap || (ifNoneMatch?.trim() !== '*' && etagMatches(ifNoneMatch, previous.etag))) &&
     matchesCatalog(previous, catalog)
       ? previous
       : undefined;
@@ -328,20 +353,49 @@ export async function handleRevisionedGetProgress(
     candidate?.hasDisplayName === false ? await getUserDisplayName(env, userId) : undefined;
   const known = candidate?.fallbackDisplayName === (candidateName ?? null) ? candidate : undefined;
   const snapshot = await readApiProgress(env, userId, gameMode, season, known);
-  if (snapshot.unchanged && known) {
+  // Use the exact entry sent to the RPC, even if another request replaced it while awaiting.
+  if (snapshot.unchanged && known && !withMap) {
     rememberProgressValidator(key, known);
     return { etag: known.etag, payload: null };
   }
+  const hit = snapshot.unchanged ? mapEntry : undefined;
   const rawProgress = hasMaterializedProgress(snapshot.progress_data) ? snapshot.progress_data : null;
-  const hasDisplayName = hasStoredDisplayName(rawProgress);
+  const hasDisplayName = hit?.hasDisplayName ?? hasStoredDisplayName(rawProgress);
   const fallbackDisplayName = hasDisplayName
     ? null
     : candidateName === undefined
       ? await getUserDisplayName(env, userId)
       : candidateName;
   const inputs = { ...catalog, gameEdition: snapshot.game_edition, fallbackDisplayName };
+  if (withMap) {
+    const progressData = hit
+      ? JSON.parse(hit.progressText) as UserProgressModeRow['progress_data']
+      : rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
+    // Preferences, catalog rules and time gates change independently of the player revision.
+    const available = await fetchMapAvailableTaskIds(env, userId, gameMode, inputs.gameEdition, progressData);
+    const activeText = JSON.stringify(available ? [...available] : null);
+    if (hit && available && activeText === hit.activeText) {
+      rememberMapRead(key, hit);
+      return hit.representation;
+    }
+    const representation = await renderProgress(progressData, userId, inputs, available);
+    if (available && snapshot.revision) {
+      rememberMapRead(key, {
+        ...inputs,
+        revision: snapshot.revision,
+        hasDisplayName,
+        progressText: hit?.progressText ?? JSON.stringify(progressData),
+        activeText,
+        representation,
+        etag: representation.etag,
+      });
+    } else {
+      mapReads.delete(key);
+    }
+    return representation;
+  }
   const representation = await buildProgressRead(rawProgress, userId, gameMode, inputs, env);
-  if (snapshot.revision && !env.MAP_AVAILABILITY_SERVICE_TOKEN) {
+  if (snapshot.revision) {
     rememberProgressValidator(key, {
       ...inputs,
       revision: snapshot.revision,

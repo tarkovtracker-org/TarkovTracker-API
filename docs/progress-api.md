@@ -168,11 +168,14 @@ Available view. Personal reads emit `active: true` for eligible quests only. If 
 or the credential is absent, saved progress remains available with `taskAvailability: "unavailable"`
 and no `active` flags.
 
-Enabling the service adds one Tracker request and a full progress snapshot read per personal
-request, including conditional requests. The representation and revision-validator caches cannot
-revalidate account preferences, catalog changes, or time-based gates. The Worker evaluates
-availability and then compares the payload ETag. The public catalog and display-name caches
-still apply.
+The Worker asks Tracker on every personal request, including conditional reads. With revision
+reads enabled, the RPC checks the current revision and edition before the Worker reuses a
+reconciled snapshot. It also rechecks the fallback display name, aliases and public catalogs.
+Only an identical ordered set of active IDs permits reuse of the private payload and ETag.
+A changed projection rebuilds the response. An outage clears the entry and returns saved
+progress without active flags. The isolate holds at most 32 such entries, each limited to
+128 KiB of serialized progress, active IDs and payload. No credentials or request headers
+are retained.
 
 ### Invariants
 
@@ -233,7 +236,10 @@ still apply.
   `read_api_progress` RPC to compare the row revision and edition without returning the progress
   JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
   invalidated validators use the full data from the same RPC and regenerate the payload ETag.
-  Team progress uses the existing path.
+  Team reads always reload membership, member rows and editions. Each isolate keeps up to
+  32 member projections (128 KiB of serialized input and output each), keyed by database,
+  member, mode and season. Reuse requires identical progress, edition, display name and
+  catalog/alias snapshots. No team roster or assembled team response is cached.
 - Read responses are `private` (token-scoped) — no shared/edge caching of authenticated progress.
 - The ETag digest and the gzip decision both derive from the same serialized UTF-8 payload bytes,
   so the validator and the payload can never disagree. The wire body is those bytes uncompressed,
