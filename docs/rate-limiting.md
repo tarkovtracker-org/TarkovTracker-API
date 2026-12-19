@@ -86,7 +86,7 @@ alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/
 
 | Store                   | Retention                                                                                                                                            |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pages limiter keys      | Self-clean with alarms at `resetAt + 1s`.                                                                                                            |
+| Pages limiter keys      | Windows up to 5 minutes reset on time and delete state 5 minutes after expiry unless renewed. Longer windows use a 1s grace. |
 | Daily API quota keys    | Reset at UTC midnight. An alarm one second later removes expired state and preserves a newer window.                                                 |
 | Legacy burst/IP DO keys | Untouched keys without alarms can remain stored. See [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16). |
 | `api_usage_daily`       | 180 days, nightly pg_cron job owned by TarkovTracker `supabase/`.                                                                                    |

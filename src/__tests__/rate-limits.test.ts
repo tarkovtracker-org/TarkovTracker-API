@@ -290,7 +290,7 @@ describe('ApiGatewayRateLimiter durable object', () => {
       const body = (await res.json()) as { allowed: boolean; resetAt: number };
       expect(body.allowed).toBe(true);
       expect(setAlarmSpy).toHaveBeenCalledTimes(1);
-      expect(setAlarmSpy).toHaveBeenCalledWith(body.resetAt + 1000);
+      expect(setAlarmSpy).toHaveBeenCalledWith(body.resetAt + 300_000);
       const stored = await state.storage.get<RateLimitState>('state');
       expect(stored?.ephemeral).toBe(true);
     } finally {
@@ -315,7 +315,7 @@ describe('ApiGatewayRateLimiter durable object', () => {
       const stored = await state.storage.get<RateLimitState>('state');
       expect(stored?.ephemeral).toBe(true);
       expect(stored?.count).toBe(2);
-      expect(await state.storage.getAlarm()).toBe(body.resetAt + 1000);
+      expect(await state.storage.getAlarm()).toBe(body.resetAt + 300_000);
     } finally {
       vi.useRealTimers();
     }
@@ -336,7 +336,7 @@ describe('ApiGatewayRateLimiter durable object', () => {
       const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
       const limiter = new ApiGatewayRateLimiter(state, {} as Env);
       await limiter.alarm();
-      expect(setAlarmSpy).toHaveBeenCalledWith(resetAt + 1000);
+      expect(setAlarmSpy).toHaveBeenCalledWith(resetAt + 300_000);
       const stored = await state.storage.get<RateLimitState>('state');
       expect(stored).toBeDefined();
     } finally {

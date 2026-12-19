@@ -99,7 +99,28 @@ describe('Pages rate limiter wire protocol', () => {
     const alarm: StoredAlarm = { value: null };
     const limiter = new ApiGatewayRateLimiter(makeState(alarm), {} as Env);
     await limiter.fetch(pagesRequest(5, 60));
-    expect(alarm.value).toBe(NOW + 60_000 + 1000);
+    expect(alarm.value).toBe(NOW + 60_000 + 300_000);
+  });
+  it('reuses an alarm across short windows without extending the quota after eviction', async () => {
+    const alarm: StoredAlarm = { value: null };
+    const state = makeState(alarm);
+    const reads = vi.spyOn(state.storage, 'getAlarm');
+    const writes = vi.spyOn(state.storage, 'setAlarm');
+    const limiter = new ApiGatewayRateLimiter(state, {} as Env);
+    await limiter.fetch(pagesRequest(1, 60));
+    const denied = await limiter.fetch(pagesRequest(1, 60));
+    expect(await denied.json()).toMatchObject({ allowed: false });
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(writes).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(NOW + 90_000);
+    const restarted = new ApiGatewayRateLimiter(state, {} as Env);
+    const result = await restarted.fetch(pagesRequest(1, 60));
+    expect(await result.json()).toEqual({ allowed: true, remaining: 0, resetAt: NOW + 150_000 });
+    expect(alarm.value).toBe(NOW + 450_000);
+    vi.setSystemTime(NOW + 450_000);
+    await restarted.alarm();
+    expect(alarm.value).toBeNull();
+    expect(await state.storage.get('state')).toBeUndefined();
   });
   it('rejects non-POST and malformed requests with a non-2xx status Pages fails open on', async () => {
     const limiter = new ApiGatewayRateLimiter(makeState({ value: null }), {} as Env);
