@@ -2772,7 +2772,7 @@ describe('ApiGatewayRateLimiter storage cleanup', () => {
     );
     const res = await callLimit(limiter);
     const body = (await res.json()) as { resetAt: number };
-    expect(mock.storage.setAlarm).toHaveBeenCalledWith(body.resetAt + 1000);
+    expect(mock.storage.setAlarm).toHaveBeenCalledWith(body.resetAt + 300_000);
   });
   it('wipes all storage when a cleanup alarm fires after expiry', async () => {
     const mock = createStorageMock();
@@ -2826,7 +2826,7 @@ describe('ApiGatewayRateLimiter storage cleanup', () => {
     expect(mock.storage.deleteAlarm).not.toHaveBeenCalled();
     expect(mock.storage.deleteAll).not.toHaveBeenCalled();
     expect(mock.store.has('state')).toBe(true);
-    expect(mock.storage.setAlarm).toHaveBeenCalledWith(stored.resetAt + 1000);
+    expect(mock.storage.setAlarm).toHaveBeenCalledWith(stored.resetAt + 300_000);
   });
   it('cleanup alarm wipes expired state without rescheduling', async () => {
     const mock = createStorageMock();

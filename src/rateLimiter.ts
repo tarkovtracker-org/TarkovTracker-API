@@ -96,9 +96,16 @@ function createRateLimitState(config: RateLimitConfig, now: number): RateLimitSt
     ...(config.ephemeral && { ephemeral: true }),
   };
 }
+// Only defer physical deletion. Quotas still expire at resetAt, including after eviction.
+// A new short window replaces the pending alarm instead of waking the object between polls.
+function cleanupTime(state: RateLimitState): number {
+  const graceMs = !state.anchor && state.windowSec <= 300 ? 300_000 : 1000;
+  return state.resetAt + graceMs;
+}
 export class ApiGatewayRateLimiter extends DurableObject<Env> {
   private data?: RateLimitState;
   private loaded = false;
+  private scheduledCleanup?: number;
   private pending: Promise<unknown> = Promise.resolve();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -135,13 +142,15 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
     }
     return this.data!;
   }
-  private async scheduleCleanup(resetAt: number): Promise<void> {
-    const cleanupAt = resetAt + 1000;
+  private async scheduleCleanup(data: RateLimitState): Promise<void> {
+    const cleanupAt = cleanupTime(data);
+    if (this.scheduledCleanup === cleanupAt) return;
     const existingAlarm = await this.ctx.storage.getAlarm();
     if (existingAlarm !== cleanupAt) await this.ctx.storage.setAlarm(cleanupAt);
+    this.scheduledCleanup = cleanupAt;
   }
   private async consume(config: RateLimitConfig, data: RateLimitState): Promise<Response> {
-    if (config.ephemeral) await this.scheduleCleanup(data.resetAt);
+    if (config.ephemeral) await this.scheduleCleanup(data);
     if (data.count >= config.limit) {
       return this.json({ allowed: false, remaining: 0, resetAt: data.resetAt });
     }
@@ -166,12 +175,13 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
     return this.exclusive(() => this.cleanupAlarm());
   }
   private async cleanupAlarm(): Promise<void> {
+    this.scheduledCleanup = undefined;
     try {
       const stored = await this.ctx.storage.get<RateLimitState>('state');
       const now = Date.now();
       if (stored && now < stored.resetAt) {
         if (stored.ephemeral === true) {
-          await this.ctx.storage.setAlarm(stored.resetAt + 1000);
+          await this.ctx.storage.setAlarm(cleanupTime(stored));
           return;
         }
         this.data = undefined;
