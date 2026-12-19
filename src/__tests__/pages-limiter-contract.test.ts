@@ -101,6 +101,17 @@ describe('Pages rate limiter wire protocol', () => {
     await limiter.fetch(pagesRequest(5, 60));
     expect(alarm.value).toBe(NOW + 60_000 + 300_000);
   });
+  it.each([
+    [300, 300_000],
+    [301, 1000],
+  ])('keeps the reset independent of cleanup for a %i second window', async (seconds, grace) => {
+    const alarm: StoredAlarm = { value: null };
+    const limiter = new ApiGatewayRateLimiter(makeState(alarm), {} as Env);
+    const response = await limiter.fetch(pagesRequest(1, seconds));
+    const resetAt = NOW + seconds * 1000;
+    expect(await response.json()).toMatchObject({ resetAt });
+    expect(alarm.value).toBe(resetAt + grace);
+  });
   it('reuses an alarm across short windows without extending the quota after eviction', async () => {
     const alarm: StoredAlarm = { value: null };
     const state = makeState(alarm);
