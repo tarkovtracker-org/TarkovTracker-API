@@ -1907,8 +1907,9 @@ describe('api-gateway', () => {
       vi.stubGlobal('fetch', fetchMock);
       const res = await worker.fetch(progressRequest(mode), BASE_ENV);
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { meta: unknown };
+      const body = (await res.json()) as { data: { userId: string }; meta: { self: string } };
       expect(body.meta).toEqual({ self: 'user-1', taskAvailability: 'unavailable' });
+      expect(body.data.userId).toBe(body.meta.self);
       const requestUrl = findModeProgressRequest(fetchMock as unknown as ReturnType<typeof vi.fn>);
       expect(requestUrl?.searchParams.get('game_mode')).toBe(`eq.${mode}`);
       expect(requestUrl?.searchParams.get('season_number')).toBe(`eq.${expectedSeason}`);
@@ -2226,6 +2227,7 @@ describe('api-gateway', () => {
     expect(next.headers.get('ETag')).toBe(etag);
     await expect(first.json()).resolves.toMatchObject({
       data: [{ userId: 'user-1' }, { userId: 'user-2' }],
+      meta: { self: 'user-1' },
     });
     expect(orders).toEqual(['user_id.asc', 'user_id.asc']);
   });

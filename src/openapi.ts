@@ -462,7 +462,10 @@ export const OPENAPI_SPEC = {
       ProgressMeta: {
         type: 'object',
         properties: {
-          self: { type: 'string' },
+          self: {
+            type: 'string',
+            description: 'Authenticated caller ID. Equals data.userId for personal progress.',
+          },
           taskAvailability: {
             type: 'string',
             enum: ['tracker', 'unavailable'],
@@ -474,7 +477,10 @@ export const OPENAPI_SPEC = {
       TeamProgressMeta: {
         type: 'object',
         properties: {
-          self: { type: 'string' },
+          self: {
+            type: 'string',
+            description: 'Authenticated caller ID. Match against each row’s userId to find the caller.',
+          },
           hiddenTeammates: { type: 'array', items: { type: 'string' } },
         },
         required: ['self', 'hiddenTeammates'],
@@ -500,7 +506,10 @@ export const OPENAPI_SPEC = {
             items: { $ref: '#/components/schemas/ProgressTrader' },
           },
           displayName: { type: 'string' },
-          userId: { type: 'string' },
+          userId: {
+            type: 'string',
+            description: 'ID of the player who owns this progress, either the caller or a teammate.',
+          },
           playerLevel: { type: 'integer', minimum: 1, maximum: 79 },
           gameEdition: { type: 'integer', minimum: 1 },
           pmcFaction: { $ref: '#/components/schemas/PmcFaction' },
