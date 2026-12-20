@@ -116,8 +116,10 @@ only if it is unsampled, untruncated, and on the same production scope and meter
 `sampled` or `unknown`. Include all observed invocations on the two GET routes, not just ones
 with a matching event. In `invocations` project only `requestId`, canonical `route`, and
 `cpuMs`. In `callerEvents` include the same request ID and the custom event's `route`, `caller`,
-`status`, and `quota` (omit the event name). Never include other log fields. Use empty arrays for
-unavailable route/caller observations. The report does not query Cloudflare or extrapolate samples.
+`status`, and `quota` (omit the event name). Never include other log fields. Use `invocations: null`
+when route observations are unavailable. Use an empty invocation array only after verifying the
+query covered both routes and returned no matching invocations. Use `callerEvents: []` when no
+caller events are available. The report does not query Cloudflare or extrapolate samples.
 
 The top section answers which services are visible against the account meter. The route and caller
 sections show **observed** CPU, matched coverage, and 304s to help distinguish repeated unchanged
@@ -137,8 +139,9 @@ across secret rotations or show the raw IDs in a report.
 
 Before rollout, verify a synthetic test key on both routes, including an unchanged conditional
 read (304), and confirm a rejected credential produces no caller event. Check that custom and
-invocation records share the platform request ID and that no secret or identifier appears in the
-custom event. Compare CPU per request, p95 latency, error rates, and log volume with telemetry off
+invocation records share the platform request ID. The custom event should contain the `key_…`
+caller pseudonym, but no token, secret, raw credential or account ID, or IP address. Compare CPU
+per request, p95 latency, error rates, and log volume with telemetry off
 and on in the same preview; retain the existing auth, quota, ETag, and private cache behavior.
 Make any production enablement a separate decision. To turn it off, remove the attribution secret
 using an authorized Worker configuration change. No changes to traffic limits are needed.

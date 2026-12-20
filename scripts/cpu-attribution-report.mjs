@@ -96,7 +96,7 @@ function summarize(input) {
   const byCaller = new Map();
   const seenInvocations = new Set();
   const totals = newTotals();
-  readRows(invocations, ['requestId', 'route', 'cpuMs'], 'invocations', (row, path) => {
+  readRows(invocations === null ? [] : invocations, ['requestId', 'route', 'cpuMs'], 'invocations', (row, path) => {
     readRequest(row, path);
     requireValue(isCpu(row.cpuMs), path + '.cpuMs must be a non-negative safe integer');
     requireValue(!seenInvocations.has(row.requestId), path + ' duplicates an invocation');
@@ -120,6 +120,7 @@ function summarize(input) {
     start, end, accountCpuMs, observedServiceCpu, completeServiceCpu,
     services: rank(byService.values()), routes: rank(byRoute.values()),
     callers: rank(byCaller.values()), totals, eventsWithoutCpu: eventByRequest.size,
+    routesAvailable: invocations !== null,
     gateway: byService.get('worker:' + GATEWAY),
   };
 }
@@ -158,7 +159,7 @@ function card(label, value, note) {
   return '<div class="card"><h3>' + escape(label) + '</h3><strong>' + escape(value) + '</strong><p>' + escape(note) + '</p></div>';
 }
 function render(model) {
-  const { start, end, accountCpuMs, observedServiceCpu, completeServiceCpu, services, routes: routeRows, callers, totals, eventsWithoutCpu, gateway } = model;
+  const { start, end, accountCpuMs, observedServiceCpu, completeServiceCpu, services, routes: routeRows, callers, totals, eventsWithoutCpu, routesAvailable, gateway } = model;
   const gap = accountCpuMs !== null ? accountCpuMs - completeServiceCpu : null;
   const hasComparableService = services.some((row) => row.coverage === 'complete');
   const nonReconciling = gap !== null && gap < 0;
@@ -189,7 +190,9 @@ function render(model) {
     '</div><h2>Services · observed runtime CPU</h2><p class="muted">Total supplied: ' + format(observedServiceCpu) +
     ' ms. Do not add this table to the account meter. Sampled or unknown coverage is reported as observed, not extrapolated.</p>' +
     table(['Service', 'Kind', 'Observed CPU (ms)', 'Coverage'], services.map((row) => [row.name, row.kind, meter(row.cpuMs, services[0].cpuMs, 'Observed CPU compared with the highest service'), row.coverage])) +
-    '<h2>Gateway · progress routes</h2><p class="muted">' + escape(gatewayNote) + '</p><div class="cards">' +
+    '<h2>Gateway · progress routes</h2>' +
+    (routesAvailable
+      ? '<p class="muted">' + escape(gatewayNote) + '</p><div class="cards">' +
     card('Observed route CPU', format(totals.cpuMs) + ' ms', format(totals.requests) + ' invocation records across both routes.') +
     card('Joined caller CPU', format(totals.joinedCpuMs) + ' ms', coverage(totals.joined, totals.requests) + ' of observed invocations joined; ' + coverage(totals.joinedCpuMs, totals.cpuMs) + ' of observed CPU.') +
     card('No caller join', format(totals.cpuMs - totals.joinedCpuMs) + ' ms', 'Includes unsampled, not authenticated, or unmatched requests. Not evidence of abuse.') +
@@ -199,7 +202,9 @@ function render(model) {
     '<h2>Callers · sampled, joined only</h2><p class="muted">Ranked by observed CPU, not total daily CPU. A key label is not a person. A 304 is an unchanged response, not proof of waste or abuse. CPU includes work for the full invocation, not just the handler.</p>' +
     '<details open><summary>Top 20 across both routes</summary>' + callerTable(callers.slice(0, 20)) + '</details>' +
     (callers.length > 20 ? '<details><summary>All ' + format(callers.length) + ' joined key labels</summary>' + callerTable(callers) + '</details>' : '') +
-    routeRows.map((row) => '<details><summary>Top 20 for ' + escape(row.name) + '</summary>' + callerTable(rank(row.callers.values()).slice(0, 20)) + '</details>').join('') +
+    routeRows.map((row) => '<details><summary>Top 20 for ' + escape(row.name) + '</summary>' + callerTable(rank(row.callers.values()).slice(0, 20)) + '</details>').join('')
+      : '<p class="muted">Route CPU and caller attribution unavailable. No invocation data was supplied; this does not mean zero traffic.</p>' +
+        '<p class="muted">Caller events excluded for lack of a matching invocation CPU record: ' + format(eventsWithoutCpu) + '.</p>') +
     '<p class="muted">Internal only. Generated locally with no external calls. Apply the same access and retention controls to the report as its source data.</p></main></body></html>\n';
 }
 try {

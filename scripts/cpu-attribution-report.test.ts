@@ -49,6 +49,20 @@ describe('CPU attribution report CLI', () => {
     expect(inconsistent.stdout).toContain('Complete service totals exceed the account meter');
     expect(inconsistent.stdout).not.toContain('-100 ms');
   });
+  it('does not render unavailable route telemetry as zero traffic', () => {
+    const missing = run((data) => { data.invocations = null; });
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toContain('1,400 ms');
+    expect(missing.stdout).toContain('Route CPU and caller attribution unavailable');
+    expect(missing.stdout).toContain('Caller events excluded for lack of a matching invocation CPU record: 4.');
+    expect(missing.stdout).not.toContain('Observed route CPU');
+    expect(missing.stdout).not.toContain('These two routes represent');
+    expect(missing.stdout).not.toContain('key_00000000000000000000000000000001');
+    const empty = run((data) => { data.invocations = []; data.callerEvents = []; });
+    expect(empty.status).toBe(0);
+    expect(empty.stdout).toContain('Observed route CPU</h3><strong>0 ms');
+    expect(empty.stdout).not.toContain('Route CPU and caller attribution unavailable');
+  });
   it('rejects duplicate, mismatched and overshared log rows without echoing values', () => {
     const cases: Array<[(data: ReturnType<typeof input>) => void, string]> = [
       [(data) => { data.invocations.push(data.invocations[0]); }, 'duplicates an invocation'],
