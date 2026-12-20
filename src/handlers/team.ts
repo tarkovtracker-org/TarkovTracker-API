@@ -142,11 +142,14 @@ export async function handleGetTeamProgress(
     getHideoutStations(gameMode),
     getTaskIdAliases(env, gameMode),
   ]);
+  // Preserve first-row wins even if the upstream returns duplicate rows.
+  const progressById = new Map(progressRows.reverse().map((row) => [row.user_id, row]));
+  const editionById = new Map(editionRows.reverse().map((row) => [row.user_id, row]));
   // Step 5: Transform progress for each team member
   const teamProgress: ProgressResponseData[] = await Promise.all(
     memberIds.map(async (memberId) => {
-      const progressRow = progressRows.find((row) => row.user_id === memberId);
-      const editionRow = editionRows.find((row) => row.user_id === memberId);
+      const progressRow = progressById.get(memberId);
+      const editionRow = editionById.get(memberId);
       const row: UserProgressModeRow = {
         user_id: memberId,
         game_edition: editionRow?.game_edition ?? 1,
