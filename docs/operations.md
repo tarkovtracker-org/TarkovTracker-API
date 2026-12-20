@@ -33,7 +33,7 @@ until its PR merges.
 | --------------------------- | --------------------------- | ------------------------------------------------------------- |
 | `SUPABASE_URL`              | secret                      | Supabase project URL                                          |
 | `SUPABASE_SERVICE_ROLE_KEY` | secret                      | Service-role access to the objects in `supabase-surface.json` |
-| `MAP_AVAILABILITY_SERVICE_TOKEN` | secret                 | Matches Tracker's `NUXT_MAP_AVAILABILITY_SERVICE_TOKEN`      |
+| `MAP_AVAILABILITY_SERVICE_TOKEN` | secret                 | Matches Tracker’s `NUXT_MAP_AVAILABILITY_SERVICE_TOKEN`      |
 | `IP_HASH_SECRET`            | secret                      | HMAC key for `ip_hash` in abuse-gate logs                     |
 | `ALLOWED_ORIGIN`            | `[vars]` in `wrangler.toml` | CORS allow-list                                               |
 | `API_HOST`                  | `[vars]` in `wrangler.toml` | Host treated as the API host                                  |
@@ -131,7 +131,7 @@ high-entropy `PROGRESS_CPU_ATTRIBUTION_SECRET` (at least 32 characters); do not 
 key. The gateway emits at most one event per verified credential on the two read paths, on a random
 10% application sample of requests that reached the daily quota decision. Cloudflare can sample
 or drop events as well. Missing rows are not proof of anonymous traffic: they can be unsampled,
-pre-authentication rejections, ingestion misses, or requests that did not finish. A `key_.` label
+pre-authentication rejections, ingestion misses, or requests that did not finish. A `key_…` label
 is an HMAC pseudonym for a credential, not a person, app identity, or proof of abuse. Do not join
 across secret rotations or show the raw IDs in a report.
 

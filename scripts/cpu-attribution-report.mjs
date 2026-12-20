@@ -180,23 +180,23 @@ function render(model) {
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
     '<title>CPU attribution | ' + escape(date) + '</title><style>' +
     ':root{color-scheme:dark;background:#15181c;color:#eff2f5;font:16px/1.55 system-ui,sans-serif}body{margin:0}main{max-width:76rem;margin:auto;padding:2rem 1.25rem 4rem}h1,h2,h3,p{margin:0}h1{font-size:clamp(1.9rem,4vw,3.2rem)}h2{font-size:1.35rem;margin:2rem 0 .5rem}h3{font-size:1rem}p+ p{margin-top:.55rem}.muted,.card p{color:#bec7d0}.eyebrow{color:#9ed9cb;font-weight:650}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.75rem}.card,details{border:1px solid #3c454f;background:#21262c;border-radius:.7rem;padding:.85rem 1rem}.card strong{font-size:1.3rem;color:#a7e1d4;overflow-wrap:anywhere}.table-wrap{overflow:auto;margin:.65rem 0}table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}th,td{padding:.45rem .65rem;border-bottom:1px solid #3c454f;text-align:left}td{text-align:right}thead{background:#272e36}details+details{margin-top:.5rem}summary{cursor:pointer;font-weight:650}summary:focus-visible{outline:2px solid #a7e1d4;outline-offset:.2rem}.metric{display:flex;align-items:center;justify-content:space-between;gap:.5rem}.metric meter{width:4rem;height:.8rem}</style></head><body><main>' +
-    '<p class="eyebrow">TarkovTracker � operator report</p><h1>CPU attribution</h1><p class="muted">' +
+    '<p class="eyebrow">TarkovTracker · operator report</p><h1>CPU attribution</h1><p class="muted">' +
     escape(start) + ' to ' + escape(end) + ' (end exclusive)</p>' +
     '<h2>Account and reconciliation</h2><div class="cards">' +
     card('Account CPU meter', accountCpuMs === null ? 'Not available' : format(accountCpuMs) + ' ms', 'Cloudflare account usage for this same UTC window; not invoice dollars.') +
     card('Complete service CPU', hasComparableService ? format(completeServiceCpu) + ' ms' : 'None supplied', 'Only comparable per-service totals marked complete.') +
     card('Not attributed to complete services', gapValue, gapNote) +
-    '</div><h2>Services � observed runtime CPU</h2><p class="muted">Total supplied: ' + format(observedServiceCpu) +
+    '</div><h2>Services · observed runtime CPU</h2><p class="muted">Total supplied: ' + format(observedServiceCpu) +
     ' ms. Do not add this table to the account meter. Sampled or unknown coverage is reported as observed, not extrapolated.</p>' +
     table(['Service', 'Kind', 'Observed CPU (ms)', 'Coverage'], services.map((row) => [row.name, row.kind, meter(row.cpuMs, services[0].cpuMs, 'Observed CPU compared with the highest service'), row.coverage])) +
-    '<h2>Gateway � progress routes</h2><p class="muted">' + escape(gatewayNote) + '</p><div class="cards">' +
+    '<h2>Gateway · progress routes</h2><p class="muted">' + escape(gatewayNote) + '</p><div class="cards">' +
     card('Observed route CPU', format(totals.cpuMs) + ' ms', format(totals.requests) + ' invocation records across both routes.') +
     card('Joined caller CPU', format(totals.joinedCpuMs) + ' ms', coverage(totals.joined, totals.requests) + ' of observed invocations joined; ' + coverage(totals.joinedCpuMs, totals.cpuMs) + ' of observed CPU.') +
     card('No caller join', format(totals.cpuMs - totals.joinedCpuMs) + ' ms', 'Includes unsampled, not authenticated, or unmatched requests. Not evidence of abuse.') +
     '</div><p class="muted">Caller events excluded for lack of a matching invocation CPU record: ' + format(eventsWithoutCpu) + '.</p>' +
     table(['Route', 'Observed CPU (ms)', 'Requests', 'Joined CPU (ms)', 'Joined requests', 'CPU without caller (ms)'],
       routeRows.map((row) => [row.name, meter(row.cpuMs, routeRows[0].cpuMs, 'Observed CPU compared with the highest route'), format(row.requests), format(row.joinedCpuMs), format(row.joined), format(row.cpuMs - row.joinedCpuMs)])) +
-    '<h2>Callers � sampled, joined only</h2><p class="muted">Ranked by observed CPU, not total daily CPU. A key label is not a person. A 304 is an unchanged response, not proof of waste or abuse. CPU includes work for the full invocation, not just the handler.</p>' +
+    '<h2>Callers · sampled, joined only</h2><p class="muted">Ranked by observed CPU, not total daily CPU. A key label is not a person. A 304 is an unchanged response, not proof of waste or abuse. CPU includes work for the full invocation, not just the handler.</p>' +
     '<details open><summary>Top 20 across both routes</summary>' + callerTable(callers.slice(0, 20)) + '</details>' +
     (callers.length > 20 ? '<details><summary>All ' + format(callers.length) + ' joined key labels</summary>' + callerTable(callers) + '</details>' : '') +
     routeRows.map((row) => '<details><summary>Top 20 for ' + escape(row.name) + '</summary>' + callerTable(rank(row.callers.values()).slice(0, 20)) + '</details>').join('') +

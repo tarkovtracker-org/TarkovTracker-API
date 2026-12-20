@@ -1164,7 +1164,7 @@ describe('api-gateway', () => {
       async (contentLength) => {
         vi.stubGlobal('fetch', createBaseFetchMock());
         const body = JSON.stringify([
-          { id: 'known', state: 'completed', padding: '�'.repeat(limit / 2) },
+          { id: 'known', state: 'completed', padding: 'é'.repeat(limit / 2) },
         ]);
         expect(body.length).toBeLessThan(limit);
         const chunks = [new TextEncoder().encode(body)];
@@ -1181,7 +1181,7 @@ describe('api-gateway', () => {
     it('accepts exactly the byte boundary and split UTF-8 characters', async () => {
       const onMerge = vi.fn();
       vi.stubGlobal('fetch', createBaseFetchMock({ onMerge, tasks: [{ id: 'known' }] }));
-      const base = JSON.stringify([{ id: 'known', state: 'completed', padding: '�' }]);
+      const base = JSON.stringify([{ id: 'known', state: 'completed', padding: 'é' }]);
       const encoded = new TextEncoder().encode(base);
       const body = new TextEncoder().encode(base + ' '.repeat(limit - encoded.byteLength));
       const split = encoded.indexOf(0xc3) + 1;
