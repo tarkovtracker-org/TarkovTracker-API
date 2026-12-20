@@ -16,6 +16,7 @@ import {
   fetchMapAvailableTaskIds,
   mapAvailabilityBody,
   mapTaskProgress,
+  probeAvailability,
   requestAvailability,
 } from '../services/map-availability';
 import { readApiProgress } from '../services/read-api-progress';
@@ -301,6 +302,7 @@ export async function handleGetProgress(
 }
 type ProgressValidator = ProgressViewInputs & {
   revision: string;
+  requireTraderLevels?: boolean;
   etag: string;
   hasDisplayName: boolean;
 };
@@ -318,6 +320,7 @@ function rememberProgressValidator(key: string, validator: ProgressValidator): v
 type MapRead = ProgressValidator & {
   sourceText: string;
   mapBody: string;
+  release?: string;
   activeText: string;
   representation: ReadRepresentation;
 };
@@ -325,7 +328,7 @@ const mapReads = new Map<string, MapRead>();
 const MAX_MAP_BYTES = 4 * 1024 * 1024;
 let retainedBytes = 0;
 function mapReadBytes(entry: MapRead): number {
-  const chars = entry.sourceText.length + entry.mapBody.length + entry.activeText.length;
+  const chars = entry.sourceText.length + entry.mapBody.length + entry.activeText.length + (entry.release?.length ?? 0);
   return chars * 2 + entry.representation.payload.byteLength;
 }
 function forgetMapRead(key: string): void {
@@ -385,15 +388,21 @@ export async function handleRevisionedGetProgress(
     : candidateName === undefined
       ? await getUserDisplayName(env, userId)
       : candidateName;
-  const inputs = { ...catalog, gameEdition: snapshot.game_edition, fallbackDisplayName };
+  const requireTraderLevels = snapshot.tasks_require_trader_levels;
+  const inputs = { ...catalog, gameEdition: snapshot.game_edition, fallbackDisplayName, requireTraderLevels };
   if (withMap) {
     let progressData = !hit && rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
-    const mapBody = hit?.mapBody ?? mapAvailabilityBody(userId, gameMode, inputs.gameEdition, progressData);
-    // Preferences, catalog rules and time gates change independently of the player revision.
-    const available = await requestAvailability(env, mapBody);
+    if (hit?.release && requireTraderLevels !== undefined &&
+        await probeAvailability(env, gameMode, hit.release)) {
+      rememberMapRead(key, hit);
+      return hit.representation;
+    }
+    const mapBody = hit?.mapBody ?? mapAvailabilityBody(userId, gameMode, inputs.gameEdition, progressData, requireTraderLevels);
+    const evaluated = await requestAvailability(env, mapBody);
+    const available = evaluated?.ids ?? null;
     const activeText = JSON.stringify(available ? [...available] : null);
     if (hit && available && activeText === hit.activeText) {
-      rememberMapRead(key, hit);
+      rememberMapRead(key, { ...hit, release: evaluated?.release });
       return hit.representation;
     }
     if (hit) {
@@ -411,6 +420,7 @@ export async function handleRevisionedGetProgress(
         hasDisplayName,
         sourceText: hit?.sourceText ?? snapshot.sourceText,
         mapBody,
+        release: evaluated?.release,
         activeText,
         representation,
         etag: representation.etag,

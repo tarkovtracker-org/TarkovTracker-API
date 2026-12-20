@@ -39,7 +39,7 @@ export async function validateToken(
   env: Env,
   token: string,
   requiredPermission?: Permission,
-  ctx?: Pick<ExecutionContext, 'waitUntil'>
+  ctx?: Pick<ExecutionContext, 'waitUntil'> | ((token: ApiToken) => void)
 ): Promise<{ valid: true; token: ApiToken } | { valid: false; error: string; status: number }> {
   try {
     // Validate token format (must have valid prefix)
@@ -97,10 +97,13 @@ export async function validateToken(
       created_at: row.created_at,
       expires_at: row.expires_at,
     };
-    // Update usage stats (non-blocking)
-    const accounting = updateTokenUsage(env, safeToken.token_id);
-    if (ctx) ctx.waitUntil(accounting);
-    else await accounting;
+    // The router combines accounting after dispatch. Standalone callers still increment here.
+    if (typeof ctx === 'function') ctx(safeToken);
+    else {
+      const accounting = updateTokenUsage(env, safeToken.token_id);
+      if (ctx) ctx.waitUntil(accounting);
+      else await accounting;
+    }
     return { valid: true, token: safeToken };
   } catch (error) {
     console.error('Token validation error:', error);

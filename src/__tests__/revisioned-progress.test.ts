@@ -29,17 +29,17 @@ const token: ApiToken = {
 afterEach(() => vi.unstubAllGlobals());
 describe('revisioned progress validation', () => {
   it('defaults a null game edition to the legacy value', async () => {
-    vi.stubGlobal('fetch', async () => Response.json({ game_edition: null, unchanged: false }));
+    vi.stubGlobal('fetch', async () => Response.json({ game_edition: null, unchanged: false, tasks_require_trader_levels: true }));
     await expect(readApiProgress(env, token.user_id, 'pvp', 0)).resolves.toMatchObject({
       game_edition: 1,
     });
   });
   it('validates an unchanged null edition against the normalized known edition', async () => {
     vi.stubGlobal('fetch', async () =>
-      Response.json({ game_edition: null, revision: 'current', unchanged: true })
+      Response.json({ game_edition: null, revision: 'current', unchanged: true, tasks_require_trader_levels: false })
     );
     const read = (gameEdition: number) =>
-      readApiProgress(env, token.user_id, 'pvp', 0, { revision: 'current', gameEdition });
+      readApiProgress(env, token.user_id, 'pvp', 0, { revision: 'current', gameEdition, requireTraderLevels: false });
     await expect(read(1)).resolves.toMatchObject({ game_edition: 1, unchanged: true });
     await expect(read(2)).rejects.toThrow('Unexpected unchanged progress snapshot');
   });
@@ -54,12 +54,13 @@ describe('revisioned progress validation', () => {
     vi.mocked(getUserDisplayName).mockResolvedValue('Before');
     const knownRevisions: (string | null)[] = [];
     vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
-      expect(input).toBe(`${env.SUPABASE_URL}/rest/v1/rpc/read_api_progress`);
+      expect(input).toBe(`${env.SUPABASE_URL}/rest/v1/rpc/read_api_progress_v2`);
       const { p_known_revision: knownRevision } = JSON.parse(String(init.body));
       knownRevisions.push(knownRevision);
       return Response.json({
         revision: 'current',
         game_edition: 1,
+        tasks_require_trader_levels: true,
         unchanged: knownRevision === 'current',
         progress_data: knownRevision === 'current'
           ? null
@@ -93,6 +94,54 @@ describe('revisioned progress validation', () => {
   });
 });
 describe('private projection reuse', () => {
+  it('drops preference-bearing validators on legacy fallback', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ code: 'PGRST202' }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ game_edition: 2, revision: 'r', unchanged: false }));
+    vi.stubGlobal('fetch', fetch);
+    const result = await readApiProgress(env, token.user_id, 'pvp', 0,
+      { revision: 'r', gameEdition: 2, requireTraderLevels: false });
+    expect(result.tasks_require_trader_levels).toBeUndefined();
+    expect(fetch.mock.calls[1][0]).toMatch(/\/read_api_progress$/);
+    expect(JSON.parse(fetch.mock.calls[1][1].body).p_known_revision).toBeNull();
+  });
+  it.each(['pvp', 'pve', 'seasonal'] as const)('requires exact preference and release evidence in %s', async (mode) => {
+    const account = { ...token, user_id: 'probe-' + mode, game_mode: mode };
+    const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
+    vi.mocked(getTaskIdAliases).mockResolvedValue(emptyTaskIdAliases().modes.regular);
+    vi.mocked(getTasks).mockResolvedValue([]);
+    vi.mocked(getHideoutStations).mockResolvedValue([]);
+    let preference = false;
+    let release = 'one';
+    let unchanged = true;
+    const calls: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (String(url).includes('get_active_season_number')) return Response.json(1);
+      const args = JSON.parse(String(init.body));
+      if (String(url).endsWith('/_internal/map-quest-availability')) {
+        calls.push(args);
+        if (args.knownRelease) return Response.json({ unchanged, release });
+        return Response.json({ activeTaskIds: [release] }, { headers: { 'X-Availability-Release': release } });
+      }
+      const hit = args.p_known_revision === 'r' && args.p_known_require_trader_levels === preference;
+      return Response.json({ revision: 'r', game_edition: 1, tasks_require_trader_levels: preference,
+        unchanged: hit, progress_data: hit ? null : { displayName: 'Player', level: 5 } });
+    });
+    const read = () => handleRevisionedGetProgress(configured, account, null);
+    const first = await read();
+    expect(await read()).toBe(first);
+    expect(calls).toEqual([expect.objectContaining({ requireTraderLevels: false }), { mode, knownRelease: 'one' }]);
+    release = 'two';
+    expect((await read()).etag).not.toBe(first.etag);
+    expect(calls[3]).toHaveProperty('progress');
+    unchanged = false;
+    await read();
+    expect(calls[4]).toEqual({ mode, knownRelease: 'two' });
+    expect(calls[5]).toHaveProperty('progress');
+    preference = true;
+    await read();
+    expect(calls[6]).toMatchObject({ requireTraderLevels: true });
+    expect(calls).toHaveLength(7);
+  });
   it.each(['pvp', 'pve', 'seasonal'] as const)('revalidates live map gates in %s', async (mode) => {
     const account = { ...token, user_id: 'map-' + mode, game_mode: mode };
     const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
@@ -114,6 +163,7 @@ describe('private projection reuse', () => {
       return Response.json({
         game_edition: 1,
         revision,
+        tasks_require_trader_levels: true,
         unchanged: known === revision,
         progress_data: known === revision ? null : { displayName: 'Player', level: revision === 'v1' ? 10 : 11 },
       });
@@ -153,6 +203,7 @@ describe('private projection reuse', () => {
       known.push(JSON.parse(String(init.body)).p_known_revision);
       return Response.json({
         game_edition: 1,
+        tasks_require_trader_levels: false,
         revision: 'large',
         unchanged: false,
         progress_data: { displayName: 'Player', level: 10, padding: 'x'.repeat(200_000) },

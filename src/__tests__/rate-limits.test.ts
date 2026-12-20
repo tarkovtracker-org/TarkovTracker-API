@@ -92,6 +92,10 @@ const makeFetchMock = ({
     if (url.includes('/rest/v1/supporter_entitlements')) {
       return jsonResponse(supporter ? [supporter] : []);
     }
+    // Keep the legacy accounting assertions exercising a staggered deployment.
+    if (url.endsWith('/rpc/record_api_gateway_accounting')) {
+      return Response.json({ code: 'PGRST202' }, { status: 404 });
+    }
     if (url.includes('/rest/v1/rpc/record_api_usage')) {
       rpcCalls?.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
       return jsonResponse({ ok: true });

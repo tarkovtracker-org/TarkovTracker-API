@@ -67,21 +67,12 @@ sequenceDiagram
    infrastructure protection, not a customer quota, and fails open on binding errors.
 3. **Token auth.** `src/auth.ts` validates the bearer token against
    `api_tokens` by hash and checks the permission (`GP`/`TP`/`WP`).
-   After successful validation, the request's `ExecutionContext.waitUntil` retains the entire
-   lifetime-accounting operation, including any permitted fallback, without blocking the response.
-   This attempts one atomic `increment_token_usage` RPC before daily-quota enforcement, so valid
-   tokens count even when later throttled or rejected by input validation. Invalid, inactive,
+   Validation marks the token for lifetime accounting after dispatch, even when later throttled
+   or rejected by input validation. Invalid, inactive,
    expired, mode-mismatched, or permission-denied tokens do not count. Calls without a Worker
    execution context await accounting rather than leaving an unowned promise.
-   Each accounting request has a three-second timeout covering headers and body handling; only
-   a bounded error body (at most 1 KiB) is parsed. HTTP 404 with PostgREST code `PGRST202` confirms
-   a missing RPC and permits one timestamp-only PATCH. That fallback does not recover the lost
-   `usage_count` increment. Network errors, timeouts, authorization errors, other HTTP failures,
-   and malformed/oversized missing-RPC responses never trigger an increment retry or fallback:
-   the original increment may already have committed. Failures and timestamp-only outcomes emit
-   `token_usage_outcome` with a fixed operation/outcome and optional HTTP status, without tokens,
-   keys, user payloads, response bodies, or exception messages. Accounting stays best effort:
-   `waitUntil` is bounded by the runtime and does not provide durable or exactly-once delivery.
+   Accounting is best effort: a request terminated before dispatch completes can lose the
+   increment, and `waitUntil` does not provide durable or exactly-once delivery.
 4. **Tier + daily quota.** `resolveTier` reads `public.supporter_entitlements` (falling back to
    `public.supporters` only when that view is missing; cached up to 60s), then at most one
    `ApiGatewayRateLimiter` Durable Object call (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry)
@@ -132,8 +123,14 @@ sequenceDiagram
    `Vary: Accept-Encoding, Authorization, Origin`. Bodies ≥1 KiB are gzipped when the client
    accepts gzip; an explicit `gzip;q=0` is honored as a rejection, `identity;q=0` bypasses the
    size threshold, and a client that refuses every available coding gets `406`.
-8. **Usage accounting.** `src/services/usage.ts` records the read/write (and
-   throttle flag) in `public.api_usage_daily` via `record_api_usage`, off the response path.
+8. **Usage accounting.** One `waitUntil` retains `record_api_gateway_accounting` after dispatch.
+   Lifetime usage, daily counters and final-status activity commit or roll back together. If no
+   quota decision was reached, only lifetime usage is sent. This does not change DO enforcement.
+   Only HTTP 400/404 with bounded PostgREST code `PGRST202` permits legacy accounting calls.
+   Each request has a three-second deadline. Never replay ambiguous writes. Legacy `record_api_usage`
+   retains its six-argument fallback; a missing legacy `increment_token_usage` (404/PGRST202)
+   permits only a timestamp PATCH, not recovery of the increment. Check `gateway_accounting_failed`,
+   `gateway_accounting_unavailable` and legacy `token_usage_outcome` for failures.
 
 ### Files
 
@@ -199,12 +196,18 @@ or the credential is absent, saved progress remains available with `taskAvailabi
 and no `active` flags.
 
 The Worker asks Tracker on every personal request, including conditional reads. With revision
-reads enabled, the RPC checks the current revision and edition before the Worker reuses a
-previous availability request body. It also rechecks the fallback display name, aliases and public catalogs.
-Only an identical ordered set of active IDs permits reuse of the private payload and ETag.
+reads enabled, `read_api_progress_v2` checks revision, edition and trader-level preference.
+The Worker rechecks fallback display name, aliases and public catalogs. A matching account,
+mode and season can send just `{ mode, knownRelease }` for a previously verified
+`X-Availability-Release`. Only `unchanged: true` with that exact release permits direct reuse.
+Missing, mismatched or failed probes require full evaluation, including explicit `false` preferences.
+A failed probe followed by evaluation can cost two Pages requests and two timeout windows.
+Without a verified release, only an identical ordered set of evaluated IDs permits reuse.
+A missing v2 signature (400/404 `PGRST202`) uses v1 without preference-bearing validators;
+Pages resolves the preference and full evaluations continue on every legacy read.
 A changed projection rebuilds the response. An outage clears the entry and returns saved
 progress without active flags. The isolate holds at most 32 such entries, each limited to
-384 KiB of RPC text, availability request text, active IDs and payload (4 MiB total).
+384 KiB of RPC text, availability request text, release, active IDs and payload (4 MiB total).
 Changed gates or outages reparse the original snapshot. No credentials or request headers
 are retained.
 
@@ -264,7 +267,7 @@ are retained.
 - With `PROGRESS_READ_REVISION_ENABLED=true` and no availability service credential, the solo route
   keeps up to 512 prior validators
   per isolate. After authentication and quota enforcement, a known ETag can use the
-  `read_api_progress` RPC to compare the row revision and edition without returning the progress
+  `read_api_progress_v2` RPC to compare revision, edition and preference without returning the progress
   JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
   invalidated validators use the full data from the same RPC and regenerate the payload ETag.
   Team reads use the existing path without a projection cache.

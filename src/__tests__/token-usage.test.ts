@@ -27,7 +27,7 @@ function setup(
   const ctx = { waitUntil: vi.fn((promise: Promise<unknown>) => pending.push(promise)) };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === 'POST') {
-      return String(input).includes('/increment_token_usage') ? rpc() : json(null);
+      return /\/(increment_token_usage|record_api_gateway_accounting)$/.test(String(input)) ? rpc() : json(null);
     }
     if (init?.method === 'PATCH') return patch();
     return json(lookup);
@@ -64,7 +64,7 @@ describe('token lifetime accounting', () => {
       );
       expect(response.status).toBe(429);
       expect(response.headers.get('X-RateLimit-Remaining')).toBe('0');
-      expect(pending).toHaveLength(3); // Lifetime, daily totals, and request activity.
+      expect(pending).toHaveLength(1); // One transaction retains all three writes.
     } finally {
       release(new Response(null, { status: 204 }));
       await Promise.all(pending);

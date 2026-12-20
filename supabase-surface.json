@@ -63,6 +63,38 @@
       ],
       "returns": "jsonb"
     },
+    "read_api_progress_v2": {
+      "args": [
+        ["p_user_id", "uuid"],
+        ["p_game_mode", "text"],
+        ["p_season_number", "smallint"],
+        ["p_known_revision", "text"],
+        ["p_known_game_edition", "integer"],
+        ["p_known_require_trader_levels", "boolean"]
+      ],
+      "returns": "jsonb"
+    },
+    "record_api_gateway_accounting": {
+      "args": [
+        ["p_user_id", "uuid"],
+        ["p_token_id", "uuid"],
+        ["p_tier", "text"],
+        ["p_reads", "integer"],
+        ["p_writes", "integer"],
+        ["p_throttled", "integer"],
+        ["p_user_agent", "text"],
+        ["p_occurred_at", "timestamptz"],
+        ["p_endpoint", "text"],
+        ["p_client", "text"],
+        ["p_status", "integer"],
+        ["p_kind", "text"],
+        ["p_outcome", "text"],
+        ["p_limit", "integer"],
+        ["p_remaining", "integer"],
+        ["p_reset_at_ms", "bigint"]
+      ],
+      "returns": "void"
+    },
     "merge_progress_data": {
       "args": [
         ["p_user_id", "uuid"],
