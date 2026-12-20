@@ -48,3 +48,4 @@ API_HOST = "api.tarkovtracker.org"
 TASK_ID_ALIASES_ENABLED = "true"
 
 PROGRESS_READ_REVISION_ENABLED = "true"
+DAILY_READ_LEASE_MODE = "off"

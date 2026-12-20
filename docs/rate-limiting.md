@@ -44,6 +44,28 @@ flowchart LR
   `script_name = "api-gateway"` for its own ephemeral limiter keys. Its protocol is pinned by
   `src/__tests__/pages-limiter-contract.test.ts`.
 
+## Daily read lease experiment (disabled)
+
+`DAILY_READ_LEASE_MODE` defaults to `off`. Owner approval is required even for `shadow`.
+Shadow sends ordinary one-unit calls and records bounded `daily_read_lease_shadow` fields:
+`would_serve_from_lease`, `would_return_on_renewal`, `would_lose_on_eviction_estimate`,
+`observed_gap_ms` (bucket), `lease_size` (zero for local hits). No account identifiers.
+Compare simulated hits, returns, and stranded reservations across traffic periods before
+separately approving `enforce`. Shadow adds logging and does not save DO writes.
+
+Enforcement reserves reads durably in the existing DO. A first call, changed limit, gap of at
+least 60 seconds or <=50 remaining requests one. Otherwise request the smallest of 10,
+whole observed gaps in 60 seconds (100 ms floor), and a tenth of remaining, minimum one.
+`cost` is optional (1–10); explicit costs get a `granted` count, possibly partial. Legacy
+callers keep their wire shape. Same-reset `returnUnused` and `returnResetAt` reconcile only
+unspent units at renewal, never admitted requests. No retry after ambiguous failures.
+Concurrent renewals fall back to a single charge. Only trusted internal callers may send credits.
+
+The 1,000-entry isolate LRU expires leases at 60 seconds or UTC reset. Eviction, isolate loss,
+concurrent locations and ambiguous failures can strand reservations and cause premature 429s.
+The eviction estimate cannot see isolate shutdown; there is no fixed per-user waste bound.
+Return to `off` to stop new reservations; prior charges can persist until midnight.
+
 ## Fail behavior
 
 | Control     | On failure                                                                                                                 |

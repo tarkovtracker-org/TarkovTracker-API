@@ -133,6 +133,96 @@ const buildRequest = (path: string, init?: RequestInit) => {
   return new Request(`https://api.tarkovtracker.org${path}`, { ...init, headers });
 };
 const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+describe('adaptive daily reads', () => {
+  beforeEach(() => {
+    clearDailyDenials();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-05T12:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearDailyDenials();
+  });
+  const config = { anchor: 'utc-day', limit: 12, windowSec: 86400 };
+  it.each([0, -1, 1.2, 11, '2', null])('rejects invalid cost %j', async (cost) => {
+    const limiter = new ApiGatewayRateLimiter(makeState(), {} as Env);
+    expect((await limiter.fetch(limiterRequest({ ...config, cost }))).status).toBe(400);
+  });
+  it('persists partial grants, ignores stale credits, and reconciles only unused units', async () => {
+    const state = makeState();
+    const consume = async (extra: Record<string, unknown>) => {
+      const limiter = new ApiGatewayRateLimiter(state, {} as Env);
+      return (await limiter.fetch(limiterRequest({ ...config, ...extra }))).json();
+    };
+    const reset = Date.parse('2026-07-06T00:00:00Z');
+    expect(await consume({ cost: 10 })).toMatchObject({ granted: 10, remaining: 2 });
+    expect(await consume({ cost: 10, returnUnused: 4, returnResetAt: reset - 1 })).toMatchObject({
+      granted: 2,
+      remaining: 0,
+    });
+    expect(await consume({ cost: 1 })).toMatchObject({ granted: 0, allowed: false });
+    expect(await consume({ cost: 1, returnUnused: 4, returnResetAt: reset })).toMatchObject({
+      granted: 1,
+      remaining: 3,
+    });
+    vi.setSystemTime(reset);
+    expect(await consume({ cost: 2 })).toMatchObject({ granted: 2, remaining: 10 });
+  });
+  function setup(mode: 'shadow' | 'enforce') {
+    const limiter = new ApiGatewayRateLimiter(makeState(), {} as Env);
+    const calls: Record<string, unknown>[] = [];
+    const env = {
+      DAILY_READ_LEASE_MODE: mode,
+      API_GATEWAY_LIMITER: {
+        idFromName: (key: string) => key,
+        get: () => ({
+          fetch: (url: string, init: RequestInit) => {
+            calls.push(JSON.parse(String(init.body)));
+            return limiter.fetch(new Request(url, init));
+          },
+        }),
+      },
+    } as unknown as Env;
+    return { calls, read: (limit = 1000) => dailyQuota(env, 'test', 'read', limit), env };
+  }
+  it('simulates hits without changing decisions, payloads or write cost', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { read, calls, env } = setup('shadow');
+    for (const remaining of [999, 998, 997]) expect((await read()).remaining).toBe(remaining);
+    await dailyQuota(env, 'test', 'write', 100);
+    expect(calls).toHaveLength(4);
+    expect(calls.every((call) => call.cost === undefined && call.returnUnused === undefined)).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      'daily_read_lease_shadow',
+      expect.objectContaining({ would_serve_from_lease: true })
+    );
+  });
+  it('serves locally with smooth headers, returns on expiry and tier change, never across midnight', async () => {
+    const { read, calls } = setup('enforce');
+    for (const remaining of [999, 998, 997]) expect((await read()).remaining).toBe(remaining);
+    expect(calls.map((c) => c.cost)).toEqual([1, 10]);
+    vi.advanceTimersByTime(60_000);
+    expect((await read()).remaining).toBe(996);
+    expect(calls[2]).toMatchObject({ cost: 1, returnUnused: 8 });
+    await read();
+    expect((await read(2000)).remaining).toBe(1994);
+    expect(calls[4]).toMatchObject({ cost: 1, returnUnused: 9 });
+    await read(2000);
+    vi.setSystemTime(Date.parse('2026-07-06T00:00:00Z'));
+    expect((await read(2000)).remaining).toBe(1999);
+    expect(calls.at(-1)).not.toHaveProperty('returnUnused');
+  });
+  it('stays at one near exhaustion and adapts to polling intervals', async () => {
+    const { read, calls } = setup('enforce');
+    await read(51);
+    await read(51);
+    await read();
+    vi.advanceTimersByTime(15_000);
+    await read();
+    expect(calls.map((c) => c.cost)).toEqual([1, 1, 1, 4]);
+  });
+});
 describe('ApiGatewayRateLimiter durable object', () => {
   afterEach(() => {
     vi.useRealTimers();
