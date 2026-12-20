@@ -213,6 +213,22 @@ describe('adaptive daily reads', () => {
     expect((await read(2000)).remaining).toBe(1999);
     expect(calls.at(-1)).not.toHaveProperty('returnUnused');
   });
+  it('rechecks exhausted enforced reads after another isolate restores capacity', async () => {
+    const calls: LimiterCall[] = [];
+    const env = {
+      DAILY_READ_LEASE_MODE: 'enforce',
+      API_GATEWAY_LIMITER: makeCapturingLimiter(calls, () => ({
+        allowed: calls.length > 2,
+        remaining: calls.length > 2 ? 3 : 0,
+        resetAt: Date.parse('2026-07-06T00:00:00Z'),
+      })),
+    } as Env;
+    const read = () => dailyQuota(env, 'test', 'read', 1000);
+    expect((await read()).allowed).toBe(false);
+    expect((await read()).allowed).toBe(false);
+    expect((await read()).remaining).toBe(3);
+    expect(calls).toHaveLength(3);
+  });
   it('stays at one near exhaustion and adapts to polling intervals', async () => {
     const { read, calls } = setup('enforce');
     await read(51);

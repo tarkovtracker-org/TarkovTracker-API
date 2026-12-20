@@ -59,6 +59,7 @@ whole observed gaps in 60 seconds (100 ms floor), and a tenth of remaining, mini
 `cost` is optional (1–10); explicit costs get a `granted` count, possibly partial. Legacy
 callers keep their wire shape. Same-reset `returnUnused` and `returnResetAt` reconcile only
 unspent units at renewal, never admitted requests. No retry after ambiguous failures.
+Enforced reads bypass denial caching because another isolate can return unused capacity.
 Concurrent renewals fall back to a single charge. Only trusted internal callers may send credits.
 
 The 1,000-entry isolate LRU expires leases at 60 seconds or UTC reset. Eviction, isolate loss,

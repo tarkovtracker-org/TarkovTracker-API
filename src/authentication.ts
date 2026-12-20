@@ -196,6 +196,8 @@ export async function dailyQuota(
   limit: number
 ): Promise<RateLimitResult> {
   const key = `daily-${kind}:${userId}`;
+  // Other isolates can restore capacity when they return unspent units.
+  if (kind === 'read' && env.DAILY_READ_LEASE_MODE === 'enforce') return readQuota(env, key, limit);
   const cached = denials.get(key);
   if (cached && limit <= cached.limit && Date.now() < cached.resetAt) {
     denials.delete(key);
