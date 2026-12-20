@@ -2,6 +2,7 @@ import { CatalogUnavailableError } from './services/catalog-error';
 import { extractBearerToken } from './auth';
 import { authenticateAndRateLimit } from './authentication';
 import type { AuthenticationContext, QuotaDecision } from './authentication';
+import { recordProgressCpuAttribution } from './services/progress-cpu-attribution';
 import { recordRequestActivity, type ActivityEndpoint } from './services/request-activity';
 import {
   handleGetProgress,
@@ -459,8 +460,17 @@ export async function handleGatewayRequest(
       rawToken,
       reqOrigin
     );
-    if (ctx) ctx.waitUntil(activity);
-    else await activity;
+    if (ctx) {
+      ctx.waitUntil(activity);
+      const attribution = recordProgressCpuAttribution(
+        env.PROGRESS_CPU_ATTRIBUTION_SECRET,
+        context.activity,
+        result.status
+      );
+      if (attribution) ctx.waitUntil(attribution);
+    } else {
+      await activity;
+    }
   }
   return result;
 }

@@ -1164,7 +1164,7 @@ describe('api-gateway', () => {
       async (contentLength) => {
         vi.stubGlobal('fetch', createBaseFetchMock());
         const body = JSON.stringify([
-          { id: 'known', state: 'completed', padding: 'é'.repeat(limit / 2) },
+          { id: 'known', state: 'completed', padding: '�'.repeat(limit / 2) },
         ]);
         expect(body.length).toBeLessThan(limit);
         const chunks = [new TextEncoder().encode(body)];
@@ -1181,7 +1181,7 @@ describe('api-gateway', () => {
     it('accepts exactly the byte boundary and split UTF-8 characters', async () => {
       const onMerge = vi.fn();
       vi.stubGlobal('fetch', createBaseFetchMock({ onMerge, tasks: [{ id: 'known' }] }));
-      const base = JSON.stringify([{ id: 'known', state: 'completed', padding: 'é' }]);
+      const base = JSON.stringify([{ id: 'known', state: 'completed', padding: '�' }]);
       const encoded = new TextEncoder().encode(base);
       const body = new TextEncoder().encode(base + ' '.repeat(limit - encoded.byteLength));
       const split = encoded.indexOf(0xc3) + 1;
@@ -3127,4 +3127,82 @@ describe('mode-scoped task aliases at the HTTP boundary', () => {
       expect(saved.taskCompletions).toHaveProperty(source);
     }
   );
+});
+describe('progress CPU attribution', () => {
+  const secret = 'local test value for progress attribution only';
+  function deferredWork() {
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) };
+    return { pending, ctx: ctx as unknown as ExecutionContext };
+  }
+  it('joins both read routes by pseudonymous credential without altering responses', async () => {
+    vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP', 'TP'], teamId: 'team-1' }));
+    const { pending, ctx } = deferredWork();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const env = { ...BASE_ENV, PROGRESS_CPU_ATTRIBUTION_SECRET: secret };
+      const first = await worker.fetch(buildRequest('/progress', { headers: AUTH_HEADERS }), env, ctx);
+      const tag = first.headers.get('ETag')!;
+      expect(first.status).toBe(200);
+      expect(first.headers.get('Cache-Control')).toBe('private, max-age=15');
+      expect(tag).toBeTruthy();
+      await Promise.all(pending.splice(0));
+      const cached = await worker.fetch(buildRequest('/api/v2/progress', { headers: { ...AUTH_HEADERS, 'If-None-Match': tag } }), env, ctx);
+      expect(cached.status).toBe(304);
+      expect(cached.headers.get('ETag')).toBe(tag);
+      await Promise.all(pending.splice(0));
+      const team = await worker.fetch(buildRequest('/team/progress', { headers: AUTH_HEADERS }), env, ctx);
+      expect(team.status).toBe(200);
+      await Promise.all(pending.splice(0));
+      const events = info.mock.calls.map(([entry]) => entry).filter(
+        (entry) => entry?.event === 'progress_cpu_attribution_v1'
+      );
+      const caller = events[0]?.caller;
+      expect(caller).toMatch(/^key_[0-9a-f]{32}$/);
+      expect(events).toEqual([
+        { event: 'progress_cpu_attribution_v1', route: '/progress', caller, status: 200, quota: 'counted' },
+        { event: 'progress_cpu_attribution_v1', route: '/progress', caller, status: 304, quota: 'counted' },
+        { event: 'progress_cpu_attribution_v1', route: '/team/progress', caller, status: 200, quota: 'counted' },
+      ]);
+    } finally {
+      random.mockRestore();
+      info.mockRestore();
+    }
+  });
+  it('leaves authenticated reads intact when attribution fails', async () => {
+    vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'] }));
+    const { pending, ctx } = deferredWork();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const sign = vi.spyOn(crypto.subtle, 'sign').mockRejectedValue(new Error('unavailable'));
+    try {
+      const env = { ...BASE_ENV, PROGRESS_CPU_ATTRIBUTION_SECRET: secret };
+      const response = await worker.fetch(buildRequest('/progress', { headers: AUTH_HEADERS }), env, ctx);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('ETag')).toBeTruthy();
+      await expect(Promise.all(pending)).resolves.toBeDefined();
+      expect(sign).toHaveBeenCalledOnce();
+    } finally {
+      sign.mockRestore();
+      random.mockRestore();
+    }
+  });
+  it('emits nothing by default, for unsampled requests, or before authentication', async () => {
+    vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'] }));
+    const { pending, ctx } = deferredWork();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      expect((await worker.fetch(buildRequest('/progress', { headers: AUTH_HEADERS }), BASE_ENV, ctx)).status).toBe(200);
+      const env = { ...BASE_ENV, PROGRESS_CPU_ATTRIBUTION_SECRET: secret };
+      expect((await worker.fetch(buildRequest('/progress'), env, ctx)).status).toBe(401);
+      random.mockReturnValue(0.1);
+      expect((await worker.fetch(buildRequest('/progress', { headers: AUTH_HEADERS }), env, ctx)).status).toBe(200);
+      await Promise.all(pending);
+      expect(info.mock.calls.some(([entry]) => entry?.event === 'progress_cpu_attribution_v1')).toBe(false);
+    } finally {
+      random.mockRestore();
+      info.mockRestore();
+    }
+  });
 });

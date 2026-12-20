@@ -33,7 +33,7 @@ until its PR merges.
 | --------------------------- | --------------------------- | ------------------------------------------------------------- |
 | `SUPABASE_URL`              | secret                      | Supabase project URL                                          |
 | `SUPABASE_SERVICE_ROLE_KEY` | secret                      | Service-role access to the objects in `supabase-surface.json` |
-| `MAP_AVAILABILITY_SERVICE_TOKEN` | secret                 | Matches Tracker’s `NUXT_MAP_AVAILABILITY_SERVICE_TOKEN`      |
+| `MAP_AVAILABILITY_SERVICE_TOKEN` | secret                 | Matches Tracker's `NUXT_MAP_AVAILABILITY_SERVICE_TOKEN`      |
 | `IP_HASH_SECRET`            | secret                      | HMAC key for `ip_hash` in abuse-gate logs                     |
 | `ALLOWED_ORIGIN`            | `[vars]` in `wrangler.toml` | CORS allow-list                                               |
 | `API_HOST`                  | `[vars]` in `wrangler.toml` | Host treated as the API host                                  |
@@ -71,6 +71,82 @@ The Tracker quest availability lookup has a 2-second deadline, including the res
 2. Smoke test `https://api.tarkovtracker.org/health` (200), an authenticated `GET /progress`
    with a test token, and a normal `https://tarkovtracker.org` page (Pages shares the DO).
 3. Watch Workers Logs for `daily_quota_unavailable`, `abuse_gate_unavailable` and 5xx spikes.
+
+## Progress CPU attribution (preview candidate)
+
+The account Workers CPU counter includes Workers and Pages Functions. Use one completed UTC day at
+a time. Keep billed-meter usage, observed runtime CPU and sampled caller CPU separate. The shared
+allowance means a caller's CPU contribution is not that caller's invoice charge.
+
+1. Record the account's Workers Standard CPU usage for that exact day if Cloudflare provides it.
+   If Billing only shows a broader interval, leave the daily account value unavailable; do not
+   divide a monthly total across days. Keep Durable Object billing on its own meter.
+2. In Workers Observability, select the same UTC day and sum `$workers.cpuTimeMs` grouped by
+   `$workers.scriptName` for stateless invocation logs. For Pages, only use a source that provides
+   **total CPU** for the project and the same day. Request counts and CPU percentiles are not CPU
+   totals. Query Builder can weight aggregates using the ingestion sample interval. Treat a
+   weighted sum as an estimate, not measured observed CPU or a complete service total.
+3. For caller detail, restrict the Worker to `api-gateway`. Query invocation events with CPU for
+   GET requests to the two progress routes; normalize known API prefixes to the canonical route.
+   Separately find structured events named `progress_cpu_attribution_v1`. Join with the
+   Cloudflare-generated `$metadata.requestId`, not a client-provided header, within the same
+   script and window. Project the minimum fields for the report; never export raw invocation
+   headers or URLs. The platform's built-in logs can contain IPs even when the custom event does
+   not. Paginate event results to exhaustion; missing pages or result limits mean incomplete
+   coverage, not zero usage.
+
+See [Cloudflare Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+and [Query Builder](https://developers.cloudflare.com/workers/observability/query-builder/).
+Workers Logs rounds invocation CPU down to whole milliseconds, so even unsampled logs need not
+match Cloudflare Billing. Never use an apparent reconciliation to claim exact per-caller costs.
+
+### Open the local operator report
+
+From the API checkout, generate the synthetic example first:
+
+```sh
+node scripts/cpu-attribution-report.mjs scripts/fixtures/cpu-attribution.example.json > cpu-report.html
+```
+
+Open the HTML locally. To use real data, copy the example's JSON shape into a private file outside
+the checkout and replace its contents with the projected values for one UTC day (`start` and
+`end` are consecutive UTC midnights, start inclusive). Use `accountCpuMs: null` when unavailable.
+Provide one `services` row per Worker or Pages project with a measured total. Mark it `complete`
+only if it is unsampled, untruncated, and on the same production scope and meter; otherwise use
+`sampled` or `unknown`. Include all observed invocations on the two GET routes, not just ones
+with a matching event. In `invocations` project only `requestId`, canonical `route`, and
+`cpuMs`. In `callerEvents` include the same request ID and the custom event's `route`, `caller`,
+`status`, and `quota` (omit the event name). Never include other log fields. Use empty arrays for
+unavailable route/caller observations. The report does not query Cloudflare or extrapolate samples.
+
+The top section answers which services are visible against the account meter. The route and caller
+sections show **observed** CPU, matched coverage, and 304s to help distinguish repeated unchanged
+polling from expensive responses. A 304 confirms the conditional request matched; it does not mean
+it was CPU-free or abusive. Rows without a caller match stay unattributed.
+
+### Preview validation and rollout gate
+
+Caller events are off by default. On an isolated preview only, use a dedicated, randomly generated
+high-entropy `PROGRESS_CPU_ATTRIBUTION_SECRET` (at least 32 characters); do not reuse the IP hashing
+key. The gateway emits at most one event per verified credential on the two read paths, on a random
+10% application sample of requests that reached the daily quota decision. Cloudflare can sample
+or drop events as well. Missing rows are not proof of anonymous traffic: they can be unsampled,
+pre-authentication rejections, ingestion misses, or requests that did not finish. A `key_.` label
+is an HMAC pseudonym for a credential, not a person, app identity, or proof of abuse. Do not join
+across secret rotations or show the raw IDs in a report.
+
+Before rollout, verify a synthetic test key on both routes, including an unchanged conditional
+read (304), and confirm a rejected credential produces no caller event. Check that custom and
+invocation records share the platform request ID and that no secret or identifier appears in the
+custom event. Compare CPU per request, p95 latency, error rates, and log volume with telemetry off
+and on in the same preview; retain the existing auth, quota, ETag, and private cache behavior.
+Make any production enablement a separate decision. To turn it off, remove the attribution secret
+using an authorized Worker configuration change. No changes to traffic limits are needed.
+
+Keep projected input and reports within operator-only storage, out of Git, and delete raw inputs
+once the daily aggregate is validated. Use short retention for pseudonymous reports. Set alerts
+against the account-level CPU projection only when its coverage is verified; until then treat
+service and caller charts as diagnostic rather than a billing ledger.
 
 ## Rollback
 

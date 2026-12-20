@@ -1,0 +1,73 @@
+{
+  "window": {
+    "start": "2026-12-19T00:00:00Z",
+    "end": "2026-12-20T00:00:00Z"
+  },
+  "accountCpuMs": 1400,
+  "services": [
+    {
+      "name": "api-gateway",
+      "kind": "worker",
+      "cpuMs": 1000,
+      "coverage": "complete"
+    },
+    {
+      "name": "tarkovtracker",
+      "kind": "pages",
+      "cpuMs": 120,
+      "coverage": "sampled"
+    }
+  ],
+  "invocations": [
+    {
+      "requestId": "demo1",
+      "route": "/progress",
+      "cpuMs": 240
+    },
+    {
+      "requestId": "demo2",
+      "route": "/team/progress",
+      "cpuMs": 160
+    },
+    {
+      "requestId": "demo3",
+      "route": "/progress",
+      "cpuMs": 50
+    },
+    {
+      "requestId": "demo4",
+      "route": "/team/progress",
+      "cpuMs": 25
+    }
+  ],
+  "callerEvents": [
+    {
+      "requestId": "demo1",
+      "route": "/progress",
+      "caller": "key_00000000000000000000000000000001",
+      "status": 304,
+      "quota": "counted"
+    },
+    {
+      "requestId": "demo2",
+      "route": "/team/progress",
+      "caller": "key_00000000000000000000000000000001",
+      "status": 200,
+      "quota": "counted"
+    },
+    {
+      "requestId": "demo4",
+      "route": "/team/progress",
+      "caller": "key_00000000000000000000000000000002",
+      "status": 429,
+      "quota": "throttled"
+    },
+    {
+      "requestId": "demo5",
+      "route": "/progress",
+      "caller": "key_00000000000000000000000000000003",
+      "status": 200,
+      "quota": "counted"
+    }
+  ]
+}
