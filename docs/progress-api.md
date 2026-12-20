@@ -160,6 +160,35 @@ sequenceDiagram
   personal and team API progress
 - [rate-limiting.md](./rate-limiting.md), [api.md](./api.md) — ownership map and client-facing docs
 
+### Player identity
+
+These excerpts show only identity fields. In both requests, player B owns the token.
+
+`GET /progress` returns the caller's ID in both fields for compatibility with clients
+such as RatScanner.
+
+```json
+{
+  "data": { "userId": "player-b" },
+  "meta": { "self": "player-b" }
+}
+```
+
+In `GET /team/progress`, the first row belongs to teammate A. The second belongs to
+caller B because its `userId` matches `meta.self`.
+
+```json
+{
+  "data": [{ "userId": "player-a" }, { "userId": "player-b" }],
+  "meta": { "self": "player-b" }
+}
+```
+
+Keep both personal fields in the current version. Before removing personal `meta.self`
+in a future version, audit RatScanner, TarkovMonitor, Tarkov.dev and other consumers,
+migrate personal parsers to `data.userId`, and test both versions. Team responses must
+retain `meta.self` and each player's `userId`.
+
 ### Quest availability
 
 `GET /progress` sends the token's current mode snapshot to Tracker's private availability

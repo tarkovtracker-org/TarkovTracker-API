@@ -45,6 +45,13 @@ Protected endpoints require a 5–200 character `User-Agent` (checked first, `40
 `OPTIONS` preflights are answered before either check. `/health` reports a fixed version, so it
 does not identify a deployed build.
 
+## Player identity
+
+Use `userId` to identify the player whose progress you are reading. On `GET /progress`,
+`data.userId` and `meta.self` both identify the authenticated caller. On `GET /team/progress`,
+each `data[].userId` identifies that row's owner. Match it against `meta.self` to find the
+caller's row regardless of ordering. See [response examples](progress-api.md#player-identity).
+
 ## Tokens
 
 Tokens are created and revoked in TarkovTracker (Settings → API Tokens) through its `token-create`
