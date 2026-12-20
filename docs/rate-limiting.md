@@ -31,7 +31,11 @@ flowchart LR
   downstream failures are not refunded. There is no burst bucket, IP backstop or refund
   reconciliation; reintroducing any of them is a regression.
   The gateway accepts UTC-midnight reset timestamps up to five seconds outside its local window
-  to allow for transit time and clock differences.
+  to allow for transit time and clock differences. After tier resolution, an isolate can reuse a
+  zero-remaining denial for the same user and operation until reset, only at an equal or lower
+  limit (1,000-entry LRU). A higher resolved limit goes back to the DO. Cached 429s still record
+  usage and activity and recompute Retry-After. They avoid DO requests and cold reads, not counter
+  writes. An existing denial remains effective even if the DO subsequently becomes unavailable.
 - **Usage accounting.** `record_api_usage` writes `public.api_usage_daily` off the response path.
   It is observability, not a limiter.
 - **Account history.** `record_api_request_activity` writes the final HTTP status and quota
@@ -86,8 +90,8 @@ alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/
 
 | Store                   | Retention                                                                                                                                            |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pages limiter keys      | Windows up to 5 minutes reset on time and delete state 5 minutes after expiry unless renewed. Longer windows use a 1s grace. |
-| Daily API quota keys    | Reset at UTC midnight. An alarm one second later removes expired state and preserves a newer window.                                                 |
+| Pages limiter keys      | Windows up to 5 minutes schedule cleanup 5 minutes after reset and reuse alarms with at least 150s of grace. Longer windows use a 1s grace. |
+| Daily API quota keys    | Reset at UTC midnight. Schedule cleanup 7 days later and reuse alarms with at least 3 days of grace. Newer active windows survive cleanup.                                                 |
 | Legacy burst/IP DO keys | Untouched keys without alarms can remain stored. See [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16). |
 | `api_usage_daily`       | 180 days, nightly pg_cron job owned by TarkovTracker `supabase/`.                                                                                    |
 | `api_request_activity` | 30 days, enforced by the hourly `api-request-activity-cleanup` job owned by TarkovTracker. |

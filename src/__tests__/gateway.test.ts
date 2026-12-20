@@ -1,6 +1,7 @@
 import aliasFixture from '@tarkovtracker/progress-contracts/fixtures/task-id-aliases.json';
 import branchFixture from '@tarkovtracker/progress-contracts/fixtures/task-failure-branches.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearDailyDenials } from '../authentication';
 import worker, { ApiGatewayRateLimiter } from '../index';
 import { getHideoutStations, getTasks } from '../services/tarkov';
 import { catalogMemoryCache, deleteMemoryCache, setMemoryCache } from '../utils/memory-cache';
@@ -267,6 +268,7 @@ const createBaseFetchMock = ({
     return mockAccountRequest(url, init?.method);
   });
 beforeEach(() => {
+  clearDailyDenials();
   deleteMemoryCache('tier:user-1');
   deleteMemoryCache('user-display:user-1');
   deleteMemoryCache('user-display:user-2');
@@ -2789,7 +2791,7 @@ describe('ApiGatewayRateLimiter storage cleanup', () => {
     const stored = mock.store.get('state') as { resetAt: number };
     vi.spyOn(Date, 'now').mockReturnValue(stored.resetAt + 5000);
     await limiter.alarm();
-    expect(mock.storage.deleteAlarm).toHaveBeenCalledTimes(1);
+    expect(mock.storage.deleteAlarm).not.toHaveBeenCalled();
     expect(mock.storage.deleteAll).toHaveBeenCalledTimes(1);
     expect(mock.store.has('state')).toBe(false);
   });
@@ -2843,7 +2845,7 @@ describe('ApiGatewayRateLimiter storage cleanup', () => {
     mock.storage.setAlarm.mockClear();
     vi.spyOn(Date, 'now').mockReturnValue(stored.resetAt + 5000);
     await limiter.alarm();
-    expect(mock.storage.deleteAlarm).toHaveBeenCalledTimes(1);
+    expect(mock.storage.deleteAlarm).not.toHaveBeenCalled();
     expect(mock.storage.deleteAll).toHaveBeenCalledTimes(1);
     expect(mock.store.has('state')).toBe(false);
     expect(mock.storage.setAlarm).not.toHaveBeenCalled();

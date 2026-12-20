@@ -35,6 +35,7 @@ const makeState = (alarm: StoredAlarm) => {
       },
       deleteAll: async () => {
         store.clear();
+        alarm.value = null;
       },
     },
   } as unknown as DurableObjectState;
@@ -127,8 +128,8 @@ describe('Pages rate limiter wire protocol', () => {
     const restarted = new ApiGatewayRateLimiter(state, {} as Env);
     const result = await restarted.fetch(pagesRequest(1, 60));
     expect(await result.json()).toEqual({ allowed: true, remaining: 0, resetAt: NOW + 150_000 });
-    expect(alarm.value).toBe(NOW + 450_000);
-    vi.setSystemTime(NOW + 450_000);
+    expect(alarm.value).toBe(NOW + 360_000);
+    vi.setSystemTime(NOW + 360_000);
     await restarted.alarm();
     expect(alarm.value).toBeNull();
     expect(await state.storage.get('state')).toBeUndefined();

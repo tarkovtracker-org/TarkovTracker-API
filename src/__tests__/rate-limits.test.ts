@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker, { ApiGatewayRateLimiter, type RateLimitState } from '../index';
 import { rateLimit } from '../rateLimiter';
+import { clearDailyDenials, dailyQuota } from '../authentication';
 import { isKnownTier, TIER_LIMITS, UPGRADE_URL } from '../limits';
 import { deleteMemoryCache } from '../utils/memory-cache';
 import type { Env } from '../types';
@@ -360,11 +361,8 @@ describe('ApiGatewayRateLimiter durable object', () => {
       const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
       const limiter = new ApiGatewayRateLimiter(state, {} as Env);
       await limiter.alarm();
-      expect(deleteAlarmSpy).toHaveBeenCalledTimes(1);
+      expect(deleteAlarmSpy).not.toHaveBeenCalled();
       expect(deleteAllSpy).toHaveBeenCalledTimes(1);
-      expect(deleteAlarmSpy.mock.invocationCallOrder[0]).toBeLessThan(
-        deleteAllSpy.mock.invocationCallOrder[0]
-      );
       expect(setAlarmSpy).not.toHaveBeenCalled();
       const stored = await state.storage.get<RateLimitState>('state');
       expect(stored).toBeUndefined();
@@ -410,11 +408,8 @@ describe('ApiGatewayRateLimiter durable object', () => {
       const deleteAllSpy = vi.spyOn(state.storage, 'deleteAll');
       const limiter = new ApiGatewayRateLimiter(state, {} as Env);
       await limiter.alarm();
-      expect(deleteAlarmSpy).toHaveBeenCalledTimes(1);
+      expect(deleteAlarmSpy).not.toHaveBeenCalled();
       expect(deleteAllSpy).toHaveBeenCalledTimes(1);
-      expect(deleteAlarmSpy.mock.invocationCallOrder[0]).toBeLessThan(
-        deleteAllSpy.mock.invocationCallOrder[0]
-      );
     } finally {
       vi.useRealTimers();
     }
@@ -422,6 +417,7 @@ describe('ApiGatewayRateLimiter durable object', () => {
 });
 describe('daily quota and abuse gate', () => {
   beforeEach(() => {
+    clearDailyDenials();
     deleteMemoryCache('tier:user-free');
     deleteMemoryCache('tier:user-scav');
     deleteMemoryCache('tier:user-chad');
@@ -446,17 +442,57 @@ describe('daily quota and abuse gate', () => {
     const consume = () => rateLimit(env, 'daily-' + kind + ':test', 2, 86400, { anchor: 'utc-day' });
     expect(await consume()).toMatchObject({ allowed: true, remaining: 0, resetAt: midnight });
     expect(await consume()).toMatchObject({ allowed: false, remaining: 0 });
-    expect(await state.storage.getAlarm()).toBe(midnight + 1000);
+    expect(await state.storage.getAlarm()).toBe(midnight + 7 * DAY_MS);
     clock.mockReturnValue(midnight + 500);
     expect(await consume()).toMatchObject({ allowed: true, remaining: 1, resetAt: midnight + DAY_MS });
+    expect(await state.storage.getAlarm()).toBe(midnight + 7 * DAY_MS);
     clock.mockReturnValue(midnight + 1000);
     await limiter.alarm();
-    expect(await state.storage.getAlarm()).toBe(midnight + DAY_MS + 1000);
+    expect(await state.storage.getAlarm()).toBe(midnight + 8 * DAY_MS);
     expect(await consume()).toMatchObject({ allowed: true, remaining: 0 });
     clock.mockReturnValue(midnight + DAY_MS + 1000);
     await limiter.alarm();
     expect(await state.storage.get('state')).toBeUndefined();
     expect(await state.storage.getAlarm()).toBeNull();
+  });
+  it.each([
+    { windowSec: 60, buffer: 150_000, grace: 300_000 },
+    { windowSec: 86400, buffer: 3 * DAY_MS, grace: 7 * DAY_MS },
+  ])('only replaces alarms below the buffer for $windowSec seconds', async ({ windowSec, buffer, grace }) => {
+    vi.spyOn(Date, 'now').mockReturnValue(midnight);
+    const resetAt = midnight + windowSec * 1000;
+    const anchor = windowSec === 86400 ? 'utc-day' : undefined;
+    for (const delta of [-1, 0, 1]) {
+      const state = makeState();
+      await state.storage.setAlarm(resetAt + buffer + delta);
+      const set = vi.spyOn(state.storage, 'setAlarm');
+      const limiter = new ApiGatewayRateLimiter(state, {} as Env);
+      await limiter.fetch(limiterRequest({ limit: 1, windowSec, anchor }));
+      if (delta < 0) expect(set).toHaveBeenCalledWith(resetAt + grace);
+      else expect(set).not.toHaveBeenCalled();
+    }
+  });
+  it('bounds denial reuse by recency, kind, resolved limit and reset', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(midnight - 1000);
+    const calls: LimiterCall[] = [];
+    const env = {
+      API_GATEWAY_LIMITER: makeCapturingLimiter(calls, () => ({ allowed: false, remaining: 0, resetAt: midnight })),
+    } as Env;
+    const check = (id: number, limit = 10) => dailyQuota(env, `lru-${id}`, 'read', limit);
+    for (let i = 0; i < 1000; i++) await check(i);
+    expect(await check(0, 5)).toMatchObject({ allowed: false, limit: 5, remaining: 0, resetAt: midnight });
+    await check(1000);
+    await check(0);
+    expect(calls).toHaveLength(1001);
+    await check(1);
+    expect(calls).toHaveLength(1002);
+    await check(0, 20);
+    expect(calls).toHaveLength(1003);
+    await dailyQuota(env, 'lru-0', 'write', 10);
+    expect(calls).toHaveLength(1004);
+    clock.mockReturnValue(midnight);
+    await check(0);
+    expect(calls).toHaveLength(1005);
   });
   const quotaEnvironment = (allowed: boolean, resetAt: number): Env => ({
     API_GATEWAY_LIMITER: makeCapturingLimiter([], () => ({
@@ -600,6 +636,38 @@ describe('daily quota and abuse gate', () => {
     }]);
     if (activityStatus === 404)
       expect(warn).toHaveBeenCalledWith('record_api_request_activity failed', { status: 404 });
+  });
+  it('accounts for cached denials and bypasses them on tier refresh', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(midnight - 120_000);
+    const calls: LimiterCall[] = [];
+    const rpcCalls: Array<Record<string, unknown>> = [];
+    const userId = 'user-free';
+    const env = quotaEnvironment(false, midnight);
+    env.API_GATEWAY_LIMITER = makeCapturingLimiter(calls, ({ body }) => ({
+      allowed: body.limit === TIER_LIMITS.chad.readsPerDay,
+      remaining: 0,
+      resetAt: midnight,
+    }));
+    const request = () => worker.fetch(buildRequest('/token', {
+      headers: { Authorization: 'Bearer PVP_abc123' },
+    }), env);
+    vi.stubGlobal('fetch', makeFetchMock({ userId, rpcCalls }));
+    const first = await request();
+    expect(first.status).toBe(429);
+    vi.stubGlobal('fetch', makeFetchMock({ userId, rpcCalls, supporter: { tier: 'chad', status: 'active' } }));
+    clock.mockReturnValue(midnight - 90_000);
+    const cached = await request();
+    expect(cached.status).toBe(429);
+    expect(cached.headers.get('Retry-After')).toBe('90');
+    expect(cached.headers.get('X-RateLimit-Remaining')).toBe('0');
+    expect(await cached.json()).toEqual(await first.json());
+    await flushAsync();
+    expect(rpcCalls.map((call) => call.p_throttled)).toEqual([1, 1]);
+    expect(calls).toHaveLength(1);
+    clock.mockReturnValue(midnight - 59_000);
+    expect((await request()).status).toBe(200);
+    expect(calls).toHaveLength(2);
   });
   it('returns an upgrade message when a free user exhausts the daily quota', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

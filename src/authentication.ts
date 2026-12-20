@@ -182,6 +182,32 @@ function exceededQuotaResponse(
   const message = tier === 'free' ? upgradeMessage(kind) : daily.message || 'Rate limit exceeded';
   return errorResponse(message, 429, context.envOrigin, context.requestOrigin, headers);
 }
+const MAX_DENIALS = 1000;
+const denials = new Map<string, { limit: number; resetAt: number }>();
+export function clearDailyDenials(): void {
+  denials.clear();
+}
+export async function dailyQuota(
+  env: Env,
+  userId: string,
+  kind: UsageKind,
+  limit: number
+): Promise<RateLimitResult> {
+  const key = `daily-${kind}:${userId}`;
+  const cached = denials.get(key);
+  if (cached && limit <= cached.limit && Date.now() < cached.resetAt) {
+    denials.delete(key);
+    denials.set(key, cached);
+    return { allowed: false, message: 'Rate limit exceeded', limit, remaining: 0, resetAt: cached.resetAt };
+  }
+  const result = await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
+  if (!result.allowed && result.remaining === 0 && result.resetAt && result.resetAt > Date.now()) {
+    denials.delete(key);
+    denials.set(key, { limit, resetAt: result.resetAt });
+    if (denials.size > MAX_DENIALS) denials.delete(denials.keys().next().value!);
+  }
+  return result;
+}
 async function enforceDailyQuota(
   context: AuthenticationContext,
   token: ApiToken
@@ -190,13 +216,7 @@ async function enforceDailyQuota(
   const tier = await resolveTier(context.env, token.user_id);
   const limits = TIER_LIMITS[tier];
   const limit = kind === 'write' ? limits.writesPerDay : limits.readsPerDay;
-  const daily = await rateLimit(
-    context.env,
-    'daily-' + kind + ':' + token.user_id,
-    limit,
-    DAILY_WINDOW_SEC,
-    { anchor: 'utc-day' }
-  );
+  const daily = await dailyQuota(context.env, token.user_id, kind, limit);
   const headers = rateLimitHeaders(daily);
   context.onQuotaDecision?.({
     tokenId: token.token_id,

@@ -83,9 +83,10 @@ sequenceDiagram
    keys, user payloads, response bodies, or exception messages. Accounting stays best effort:
    `waitUntil` is bounded by the runtime and does not provide durable or exactly-once delivery.
 4. **Tier + daily quota.** `resolveTier` reads `public.supporter_entitlements` (falling back to
-   `public.supporters` only when that view is missing; cached up to 60s), then a single
+   `public.supporters` only when that view is missing; cached up to 60s), then at most one
    `ApiGatewayRateLimiter` Durable Object call (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry)
-   admits or denies the request. The quota counts admitted requests — downstream Supabase failures
+   admits or denies the request. An isolate may reuse a confirmed exhausted quota until reset at
+   the same or a lower limit, without another call. The quota counts admitted requests — downstream Supabase failures
    do not trigger refunds. The daily quota fails open on DO unavailability.
 5. **Data fetch.** `src/handlers/progress.ts` selects the token mode's
    `progress_data` from `user_game_mode_progress` using the mode's season number, selects only

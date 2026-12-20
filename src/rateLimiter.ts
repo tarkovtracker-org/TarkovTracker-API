@@ -97,10 +97,15 @@ function createRateLimitState(config: RateLimitConfig, now: number): RateLimitSt
   };
 }
 // Only defer physical deletion. Quotas still expire at resetAt, including after eviction.
-// A new short window replaces the pending alarm instead of waking the object between polls.
 function cleanupTime(state: RateLimitState): number {
-  const graceMs = !state.anchor && state.windowSec <= 300 ? 300_000 : 1000;
-  return state.resetAt + graceMs;
+  if (state.anchor === 'utc-day') return state.resetAt + 7 * DAY_MS;
+  return state.resetAt + (state.windowSec <= 300 ? 300_000 : 1000);
+}
+function needsAlarm(state: RateLimitState, alarm: number | null): boolean {
+  if (!alarm) return true;
+  if (state.anchor === 'utc-day') return alarm < state.resetAt + 3 * DAY_MS;
+  if (state.windowSec <= 300) return alarm < state.resetAt + 150_000;
+  return alarm !== cleanupTime(state);
 }
 export class ApiGatewayRateLimiter extends DurableObject<Env> {
   private data?: RateLimitState;
@@ -146,7 +151,7 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
     const cleanupAt = cleanupTime(data);
     if (this.scheduledCleanup === cleanupAt) return;
     const existingAlarm = await this.ctx.storage.getAlarm();
-    if (existingAlarm !== cleanupAt) await this.ctx.storage.setAlarm(cleanupAt);
+    if (needsAlarm(data, existingAlarm)) await this.ctx.storage.setAlarm(cleanupAt);
     this.scheduledCleanup = cleanupAt;
   }
   private async consume(config: RateLimitConfig, data: RateLimitState): Promise<Response> {
@@ -190,7 +195,7 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
       }
       this.data = undefined;
       this.loaded = false;
-      await this.ctx.storage.deleteAlarm();
+      // deleteAll includes alarms for compatibility dates from 2026-02-24.
       await this.ctx.storage.deleteAll();
     } catch (error) {
       logger.error('rate limiter alarm cleanup failed', { id: this.ctx.id.toString(), error });
