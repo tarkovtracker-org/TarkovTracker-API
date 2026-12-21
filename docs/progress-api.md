@@ -283,7 +283,9 @@ are retained.
   The first gzip response for a resident read buffers compression before sending; nonresident and
   team reads still stream. No pending compression or response headers are shared. The map request's
   UTF-8 size is reused; only a trimmed byte-for-byte match to canonical, previously validated
-  active-ID JSON skips parsing. Live gates are still checked on every map request. Task and objective
+  active-ID JSON skips parsing on full evaluations. Even on a match, replace the stored release
+  with the evaluation's verified header or clear it if absent. This preserves resident gzip bytes
+  without allowing stale release probes. Every map request still contacts Tracker. Task and objective
   validation indexes belong to frozen catalogs; team and hideout indexes are request-local.
 - gzip is applied when the client accepts it and the payload clears the 1 KiB size threshold, or
   when the client accepts gzip but explicitly refused identity (`identity;q=0`), in which case

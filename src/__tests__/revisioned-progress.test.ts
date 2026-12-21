@@ -139,6 +139,13 @@ describe('private projection reuse', () => {
     const second = await read();
     expect(second.etag).not.toBe(first.etag);
     expect(calls[3]).toHaveProperty('progress');
+    if (!second.payload) throw new Error('Expected a full private read');
+    const gzip = new Request('https://api.example/progress', {
+      headers: { 'Accept-Encoding': 'gzip, identity;q=0' },
+    });
+    const compressed = await (await conditionalReadResponse(gzip, second)).arrayBuffer();
+    const retained = second.gzipped;
+    expect(retained).toEqual(new Uint8Array(compressed));
     unchanged = false;
     release = versioned('c');
     expect(await read()).toBe(second);
@@ -147,6 +154,8 @@ describe('private projection reuse', () => {
     unchanged = true;
     expect(await read()).toBe(second);
     expect(calls[6]).toEqual({ mode, knownRelease: versioned('c') });
+    // Updating only the verified build must preserve B4's completed gzip bytes.
+    expect(second.gzipped).toBe(retained);
     preference = true;
     await read();
     expect(calls[7]).toMatchObject({ requireTraderLevels: true });

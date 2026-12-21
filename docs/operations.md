@@ -124,7 +124,9 @@ See [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16) for 
 The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's
 `read_api_progress` RPC and revision trigger. Before the gateway accounting cutover, verify
 Tracker migration `20261220020000_gateway_accounting.sql` (both service-role RPCs visible in
-PostgREST) and production Pages support for the authenticated release probe from Tracker #1881.
+PostgREST) and production Pages support for authenticated release probes with build-scoped
+`v2:<build SHA>:<encoded catalog identity>` releases. Tracker #1881 alone emits catalog-only
+releases: full evaluations remain compatible, but probe reuse stays disabled.
 Deploy SQL, then Pages, then the approved Worker. Roll back the Worker first; keep legacy RPCs.
 Compare warm conditional reads and full reads by
 mode and payload size, and monitor latency and errors. Set the flag back to `false` to restore
