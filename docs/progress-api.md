@@ -278,6 +278,13 @@ are retained.
   so the validator and the payload can never disagree. The wire body is those bytes uncompressed,
   or a `CompressionStream('gzip')` over them when gzip is negotiated — the ETag always represents
   the uncompressed entity, keyed by `Vary: Accept-Encoding`.
+- Resident private progress reads lazily retain completed gzip bytes only if they fit the existing
+  budgets (128 KiB per ordinary entry; 384 KiB per map entry and 4 MiB across map entries).
+  The first gzip response for a resident read buffers compression before sending; nonresident and
+  team reads still stream. No pending compression or response headers are shared. The map request's
+  UTF-8 size is reused; only a trimmed byte-for-byte match to canonical, previously validated
+  active-ID JSON skips parsing. Live gates are still checked on every map request. Task and objective
+  validation indexes belong to frozen catalogs; team and hideout indexes are request-local.
 - gzip is applied when the client accepts it and the payload clears the 1 KiB size threshold, or
   when the client accepts gzip but explicitly refused identity (`identity;q=0`), in which case
   uncompressed is not an acceptable response and the threshold is bypassed. If no acceptable

@@ -104,6 +104,9 @@ async function parseRateLimitConfig(request: Request): Promise<RateLimitConfig |
     windowSec,
   };
 }
+export function canReserveDailyReads(now: number, resetAt: number): boolean {
+  return resetAt === nextUtcMidnight(now) && resetAt - now > UTC_RESET_SKEW_MS;
+}
 function shouldResetState(
   state: RateLimitState | undefined,
   config: RateLimitConfig,

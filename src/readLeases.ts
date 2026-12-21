@@ -1,5 +1,5 @@
 import { DAILY_WINDOW_SEC } from './limits';
-import { rateLimit } from './rateLimiter';
+import { canReserveDailyReads, rateLimit } from './rateLimiter';
 import type { RateLimitResult } from './rateLimiter';
 import type { Env } from './types';
 const TTL = 60_000;
@@ -75,7 +75,11 @@ export async function readQuota(env: Env, key: string, limit: number): Promise<R
   }
   leases.delete(key);
   const unused = prior?.leaseRemaining ?? 0;
-  const cost = prior && prior.limit === limit ? size(gap, prior.baseRemaining + unused) : 1;
+  // The DO may already be in tomorrow's window during tolerated UTC clock skew.
+  const cost =
+    prior && prior.limit === limit && canReserveDailyReads(now, prior.resetAt)
+      ? size(gap, prior.baseRemaining + unused)
+      : 1;
   renewing.add(key);
   try {
     const result =
@@ -90,7 +94,7 @@ export async function readQuota(env: Env, key: string, limit: number): Promise<R
       !result.allowed ||
       result.remaining === undefined ||
       !result.resetAt ||
-      result.resetAt <= Date.now()
+      !canReserveDailyReads(Date.now(), result.resetAt)
     )
       return result;
     // An older DO only consumed one. Never infer a multi-unit grant from its response.

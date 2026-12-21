@@ -217,7 +217,15 @@ function negotiateEncoding(header: string | null): { gzip: boolean; identity: bo
     identity: contentCodingQuality(preferences, 'identity', 1) > 0,
   };
 }
-export type ReadRepresentation = { readonly payload: Uint8Array; readonly etag: string };
+export type ReadRepresentation = {
+  readonly payload: Uint8Array;
+  readonly etag: string;
+  gzipped?: Uint8Array;
+  retainGzip?: (bytes: Uint8Array) => void;
+};
+export function representationBytes(read: ReadRepresentation): number {
+  return read.payload.byteLength + (read.gzipped?.byteLength ?? 0);
+}
 export type UnchangedRead = { readonly payload: null; readonly etag: string };
 // The ETag, gzip threshold and response body all use the same serialized bytes.
 export async function prepareReadRepresentation(data: unknown): Promise<ReadRepresentation> {
@@ -232,13 +240,14 @@ export async function prepareReadRepresentation(data: unknown): Promise<ReadRepr
   const payload = new TextEncoder().encode(JSON.stringify(body));
   return { payload, etag: await weakEtag(payload) };
 }
-export function conditionalReadResponse(
+export async function conditionalReadResponse(
   request: Request,
-  { payload, etag }: ReadRepresentation | UnchangedRead,
+  read: ReadRepresentation | UnchangedRead,
   envOrigin?: string,
   requestOrigin?: string,
   extraHeaders?: Record<string, string>
-): Response {
+): Promise<Response> {
+  const { payload, etag } = read;
   const headers: Record<string, string> = {
     ...corsHeaders(envOrigin, requestOrigin),
     'Cache-Control': READ_CACHE_CONTROL,
@@ -263,10 +272,14 @@ export function conditionalReadResponse(
   // which case uncompressed is not an acceptable response.
   if (encoding.gzip && (payload.byteLength >= GZIP_MIN_BYTES || !encoding.identity)) {
     headers['Content-Encoding'] = 'gzip';
+    const init = { status: 200, headers, encodeBody: 'manual' as const };
+    if (read.gzipped) return new Response(read.gzipped, init);
     const stream = new Blob([payload]).stream().pipeThrough(new CompressionStream('gzip'));
-    // encodeBody: 'manual' prevents the Workers runtime from double-compressing
-    // the already-gzipped stream (the default 'automatic' would re-encode it).
-    return new Response(stream, { status: 200, headers, encodeBody: 'manual' });
+    // Team and nonresident reads still stream. Never share pending compression across requests.
+    if (!read.retainGzip) return new Response(stream, init);
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    read.retainGzip?.(bytes);
+    return new Response(bytes, init);
   }
   return new Response(payload, { status: 200, headers });
 }

@@ -56,6 +56,8 @@ separately approving `enforce`. Shadow adds logging and does not save DO writes.
 Enforcement reserves reads durably in the existing DO. A first call, changed limit, gap of at
 least 60 seconds or <=50 remaining requests one. Otherwise request the smallest of 10,
 whole observed gaps in 60 seconds (100 ms floor), and a tenth of remaining, minimum one.
+Renewals in the final five seconds before UTC midnight request one unit to tolerate clock skew.
+Only cache grants for the current UTC day outside that reset margin.
 `cost` is optional (1–10); explicit costs get a `granted` count, possibly partial. Legacy
 callers keep their wire shape. Same-reset `returnUnused` and `returnResetAt` reconcile only
 unspent units at renewal, never admitted requests. No retry after ambiguous failures.

@@ -186,6 +186,20 @@ describe('adaptive daily reads', () => {
     } as unknown as Env;
     return { calls, read: (limit = 1000) => dailyQuota(env, 'test', 'read', limit), env };
   }
+  it('keeps renewals single-unit inside the UTC reset skew window', async () => {
+    const { read, calls } = setup('enforce');
+    const midnight = Date.parse('2026-07-06T00:00:00Z');
+    vi.setSystemTime(midnight - 6000);
+    await read();
+    vi.setSystemTime(midnight - 5000);
+    await read();
+    await read();
+    expect(calls.map((call) => call.cost)).toEqual([1, 1, 1]);
+    vi.setSystemTime(midnight);
+    await read();
+    await read();
+    expect(calls.map((call) => call.cost)).toEqual([1, 1, 1, 1, 10]);
+  });
   it('simulates hits without changing decisions, payloads or write cost', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { read, calls, env } = setup('shadow');

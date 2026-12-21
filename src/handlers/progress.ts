@@ -10,7 +10,8 @@ import { setTaskState } from '@tarkovtracker/progress-contracts/taskTransitions'
 import { getUserDisplayName } from '../utils/user-display-name';
 import { hasMaterializedProgress } from '@tarkovtracker/progress-contracts/modeProgress';
 import { getTasks, getHideoutStations } from '../services/tarkov';
-import { etagMatches, prepareReadRepresentation } from '../responses';
+import { etagMatches, prepareReadRepresentation, representationBytes } from '../responses';
+import { taskCatalogIds } from '../utils/task-catalog';
 import type { ReadRepresentation, UnchangedRead } from '../responses';
 import {
   fetchMapAvailableTaskIds,
@@ -54,8 +55,9 @@ async function validateTaskIds(
   aliases: TaskIdAliasMapping
 ): Promise<void> {
   const tasks = await getTasks(gameMode);
-  const knownIds = new Set([...tasks.map((task) => task.id), ...Object.values(aliases.tasks)]);
-  if (!taskIds.every((id) => knownIds.has(id))) {
+  const { knownTaskIds } = taskCatalogIds(tasks);
+  const targets = new Set(Object.values(aliases.tasks));
+  if (!taskIds.every((id) => knownTaskIds.has(id) || targets.has(id))) {
     throw new ProgressInputError('Unknown task ID for token game mode');
   }
 }
@@ -65,9 +67,7 @@ async function validateObjectiveId(
   aliases: TaskIdAliasMapping
 ): Promise<void> {
   const tasks = await getTasks(gameMode);
-  const known = tasks.some((task) =>
-    task.objectives?.some((objective) => objective.id === objectiveId)
-  );
+  const known = taskCatalogIds(tasks).knownObjectiveIds.has(objectiveId);
   if (!known && !Object.values(aliases.objectives).some((target) => target.id === objectiveId))
     throw new ProgressInputError('Unknown objective ID for token game mode');
 }
@@ -219,8 +219,13 @@ function matchesProgressRead(previous: CachedProgressRead, inputs: ProgressReadI
 }
 function rememberProgressRead(key: string, entry: CachedProgressRead): void {
   progressReads.delete(key);
-  if (entry.modeText.length * 2 + entry.representation.payload.byteLength > MAX_PROGRESS_READ_BYTES)
-    return;
+  const remaining = MAX_PROGRESS_READ_BYTES - entry.modeText.length * 2;
+  const read = entry.representation;
+  if (representationBytes(read) > remaining) return;
+  read.retainGzip = (bytes) => {
+    if (progressReads.get(key) === entry && read.payload.byteLength + bytes.byteLength <= remaining)
+      read.gzipped = bytes;
+  };
   if (progressReads.size === MAX_PROGRESS_READS) {
     const oldest = progressReads.keys().next();
     if (!oldest.done) progressReads.delete(oldest.value);
@@ -318,6 +323,7 @@ function rememberProgressValidator(key: string, validator: ProgressValidator): v
 type MapRead = ProgressValidator & {
   sourceText: string;
   mapBody: string;
+  mapBodyBytes: number;
   activeText: string;
   representation: ReadRepresentation;
 };
@@ -326,7 +332,7 @@ const MAX_MAP_BYTES = 4 * 1024 * 1024;
 let retainedBytes = 0;
 function mapReadBytes(entry: MapRead): number {
   const chars = entry.sourceText.length + entry.mapBody.length + entry.activeText.length;
-  return chars * 2 + entry.representation.payload.byteLength;
+  return chars * 2 + representationBytes(entry.representation);
 }
 function forgetMapRead(key: string): void {
   const previous = mapReads.get(key);
@@ -344,6 +350,14 @@ function rememberMapRead(key: string, entry: MapRead): void {
   }
   retainedBytes += bytes;
   mapReads.set(key, entry);
+  const read = entry.representation;
+  read.retainGzip = (compressed) => {
+    if (mapReads.get(key) !== entry || read.gzipped) return;
+    if (bytes + compressed.byteLength > 384 * 1024) return;
+    if (retainedBytes + compressed.byteLength > MAX_MAP_BYTES) return;
+    read.gzipped = compressed;
+    retainedBytes += compressed.byteLength;
+  };
 }
 export async function handleRevisionedGetProgress(
   env: Env,
@@ -390,12 +404,13 @@ export async function handleRevisionedGetProgress(
     let progressData = !hit && rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
     const mapBody = hit?.mapBody ?? mapAvailabilityBody(userId, gameMode, inputs.gameEdition, progressData);
     // Preferences, catalog rules and time gates change independently of the player revision.
-    const available = await requestAvailability(env, mapBody);
-    const activeText = JSON.stringify(available ? [...available] : null);
-    if (hit && available && activeText === hit.activeText) {
+    const mapBodyBytes = hit?.mapBodyBytes ?? new TextEncoder().encode(mapBody).byteLength;
+    const result = await requestAvailability(env, mapBody, mapBodyBytes, hit?.activeText);
+    if (hit && result === 'unchanged') {
       rememberMapRead(key, hit);
       return hit.representation;
     }
+    const available = result === 'unchanged' ? null : result;
     if (hit) {
       // Only reparse the original RPC response if live gates changed or went offline.
       const row = JSON.parse(hit.sourceText) as Pick<UserProgressModeRow, 'progress_data'>;
@@ -411,7 +426,8 @@ export async function handleRevisionedGetProgress(
         hasDisplayName,
         sourceText: hit?.sourceText ?? snapshot.sourceText,
         mapBody,
-        activeText,
+        mapBodyBytes,
+        activeText: JSON.stringify({ activeTaskIds: [...available] }),
         representation,
         etag: representation.etag,
       });
