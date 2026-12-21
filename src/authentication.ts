@@ -2,6 +2,7 @@ import { validateToken } from './auth';
 import { ABUSE_GATE_PERIOD_SEC, DAILY_WINDOW_SEC, TIER_LIMITS, upgradeMessage } from './limits';
 import { rateLimit } from './rateLimiter';
 import { errorResponse, rateLimitHeaders, retryAfterSeconds } from './responses';
+import { consumePostgresDailyQuota, usesPostgresQuotaLab } from './services/postgres-quota-lab';
 import { resolveTier } from './services/supporter';
 import { recordUsage } from './services/usage';
 import type { RateLimitResult } from './rateLimiter';
@@ -194,16 +195,20 @@ export async function dailyQuota(
   limit: number
 ): Promise<RateLimitResult> {
   const key = `daily-${kind}:${userId}`;
-  const cached = denials.get(key);
+  const postgres = usesPostgresQuotaLab(env);
+  const denialKey = postgres ? `postgres:${key}` : key;
+  const cached = denials.get(denialKey);
   if (cached && limit <= cached.limit && Date.now() < cached.resetAt) {
-    denials.delete(key);
-    denials.set(key, cached);
+    denials.delete(denialKey);
+    denials.set(denialKey, cached);
     return { allowed: false, message: 'Rate limit exceeded', limit, remaining: 0, resetAt: cached.resetAt };
   }
-  const result = await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
+  const result = postgres
+    ? await consumePostgresDailyQuota(env, userId, kind, limit)
+    : await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
   if (!result.allowed && result.remaining === 0 && result.resetAt && result.resetAt > Date.now()) {
-    denials.delete(key);
-    denials.set(key, { limit, resetAt: result.resetAt });
+    denials.delete(denialKey);
+    denials.set(denialKey, { limit, resetAt: result.resetAt });
     if (denials.size > MAX_DENIALS) denials.delete(denials.keys().next().value!);
   }
   return result;

@@ -3,7 +3,10 @@ type RequiredEnv = Pick<
   CloudflareEnv,
   'API_GATEWAY_LIMITER' | 'SUPABASE_URL' | 'SUPABASE_ANON_KEY' | 'SUPABASE_SERVICE_ROLE_KEY'
 >;
-export type Env = RequiredEnv & Partial<Omit<CloudflareEnv, keyof RequiredEnv>>;
+export type Env = RequiredEnv & Partial<Omit<CloudflareEnv, keyof RequiredEnv>> & {
+  // Disposable Workerd test override only; never configure this in production.
+  DAILY_QUOTA_BACKEND?: string;
+};
 // API Token from database
 export type GameMode = 'pvp' | 'pve' | 'seasonal';
 export type ProgressDataField = 'pvp_data' | 'pve_data' | 'seasonal_data';

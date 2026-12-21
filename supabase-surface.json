@@ -41,6 +41,10 @@
     }
   },
   "functions": {
+    "consume_api_daily_quota": {
+      "args": [["p_user_id", "uuid"], ["p_kind", "text"], ["p_limit", "integer"]],
+      "returns": "TABLE(allowed boolean, remaining integer, reset_at timestamp with time zone)"
+    },
     "get_progress_task_id_aliases": {
       "args": [],
       "returns": "jsonb"
