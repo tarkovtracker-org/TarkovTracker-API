@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 name="quota-lab-$(date +%s)-$$"
 db="$name-db"
@@ -13,7 +12,6 @@ trap cleanup EXIT
 docker network create "$name" >/dev/null
 docker run -d --name "$db" --network "$name" --network-alias quota-db \
   -e POSTGRES_PASSWORD=quota-lab-only postgres:16 >/dev/null
-
 ready=0
 for ((i=0; i<60; i++)); do
   if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -q; then ready=1; break; fi
@@ -22,7 +20,6 @@ done
 [[ "$ready" == 1 ]] || { echo "Postgres did not start" >&2; exit 1; }
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < "$here/quota.sql"
 docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres < "$here/postgrest-fixture.sql"
-
 # A disposable random fixture signing secret, never a real credential.
 fixture_secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 docker run -d --name "$rest" --network "$name" -p 127.0.0.1::3000 \
@@ -36,7 +33,6 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo "PostgREST did not start" >&2; exit 1; }
-
 export QUOTA_FIXTURE_SECRET="$fixture_secret" QUOTA_FIXTURE_BASE="$base"
 python3 - "$@" <<'PY'
 import base64
