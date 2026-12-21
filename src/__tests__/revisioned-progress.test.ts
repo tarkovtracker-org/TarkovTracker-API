@@ -2,7 +2,8 @@ import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAlia
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRevisionedGetProgress } from '../handlers/progress';
 import { handleGetTeamProgress } from '../handlers/team';
-import { conditionalReadResponse } from '../responses';
+import { conditionalReadResponse, representationBytes } from '../responses';
+import { requestAvailability } from '../services/map-availability';
 import { readApiProgress } from '../services/read-api-progress';
 import { getTaskIdAliases } from '../services/task-id-aliases';
 import { getHideoutStations, getTasks } from '../services/tarkov';
@@ -93,6 +94,17 @@ describe('revisioned progress validation', () => {
   });
 });
 describe('private projection reuse', () => {
+  it('compares only exact trimmed canonical responses and enforces body bytes', async () => {
+    const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
+    const text = JSON.stringify({ activeTaskIds: ['a'] });
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(` ${text}\n`))
+      .mockResolvedValueOnce(Response.json({ activeTaskIds: [42] }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await requestAvailability(configured, '{}', 2, text)).toBe('unchanged');
+    expect(await requestAvailability(configured, '{}', 2, text)).toBeNull();
+    expect(await requestAvailability(configured, '{}', 1024 ** 2 + 1, text)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
   it.each(['pvp', 'pve', 'seasonal'] as const)('revalidates live map gates in %s', async (mode) => {
     const account = { ...token, user_id: 'map-' + mode, game_mode: mode };
     const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
@@ -122,10 +134,27 @@ describe('private projection reuse', () => {
     const first = await read(null);
     const repeat = await read(first.etag);
     expect(repeat).toBe(first);
-    expect(await read(null)).toBe(first);
+    if (!first.payload) throw new Error('Expected a full private read');
+    expect(first.gzipped).toBeUndefined();
+    const gzip = new Request('https://api.example/progress', {
+      headers: { 'Accept-Encoding': 'gzip, identity;q=0' },
+    });
+    const compressed = await (await conditionalReadResponse(gzip, first)).arrayBuffer();
+    const retained = first.gzipped;
+    expect(retained).toEqual(new Uint8Array(compressed));
+    expect(representationBytes(first)).toBe(first.payload.byteLength + compressed.byteLength);
+    const warm = await read(null);
+    expect(warm).toBe(first);
+    expect(await (await conditionalReadResponse(gzip, warm)).arrayBuffer()).toEqual(compressed);
+    expect(first.gzipped).toBe(retained);
+    first.retainGzip?.(new Uint8Array(384 * 1024));
+    expect(first.gzipped).toBe(retained);
     ids = ['b', 'a'];
     const reordered = await read(first.etag);
     expect(reordered.etag).not.toBe(first.etag);
+    if (!reordered.payload) throw new Error('Expected changed gates');
+    reordered.retainGzip?.(new Uint8Array(384 * 1024));
+    expect(reordered.gzipped).toBeUndefined();
     expect(new Set(calls).size).toBe(1);
     revision = 'v2';
     const changed = await read(reordered.etag);
