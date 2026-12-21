@@ -107,6 +107,8 @@ type BaseFetchMockOptions = {
   userProgress?: Record<string, unknown>;
   permissions?: string[];
   gameMode?: GameMode;
+  tokenUserId?: string;
+  teamRpc?: () => Response;
   teamId?: string | null;
   teamMembers?: string[];
   missingProgressUserIds?: string[];
@@ -131,6 +133,8 @@ const createBaseFetchMock = ({
   },
   permissions = ['WP'],
   gameMode = 'pvp',
+  tokenUserId = 'user-1',
+  teamRpc = () => jsonResponse({ code: 'PGRST202' }, 404),
   teamId = null,
   teamMembers = ['user-1', 'user-2'],
   missingProgressUserIds = [],
@@ -142,7 +146,7 @@ const createBaseFetchMock = ({
       return jsonResponse([
         {
           token_id: 'token-1',
-          user_id: 'user-1',
+          user_id: tokenUserId,
           token_hash: 'hash',
           permissions,
           game_mode: gameMode,
@@ -180,6 +184,7 @@ const createBaseFetchMock = ({
     if (url.includes('/rest/v1/user_system')) {
       return jsonResponse([{ user_id: 'user-1', pvp_team_id: teamId, pve_team_id: teamId }]);
     }
+    if (url.endsWith('/rest/v1/rpc/read_api_team_progress')) return teamRpc();
     if (url.includes('/rest/v1/team_memberships')) {
       const select = new URL(url).searchParams.get('select');
       if (select === 'team_id') {
@@ -2179,6 +2184,88 @@ describe('api-gateway', () => {
       method: 'GET',
       headers: { Authorization: bearerForMode(mode), ...headers },
     });
+  const teamCaller = 'aaaaaaaa-0000-0000-0000-000000000001';
+  it.each(['pvp', 'pve', 'seasonal'] as const)(
+    'rechecks one %s snapshot per poll and skips the payload digest on a warm 304',
+    async (mode) => {
+      const caller = {
+        user_id: teamCaller,
+        game_edition: 2,
+        progress_data: { level: 20, displayName: ' Stored ' },
+        fallback_display_name: 'Ignored',
+      };
+      const other = {
+        user_id: 'bbbbbbbb-0000-0000-0000-000000000002',
+        game_edition: 5,
+        progress_data: null,
+        fallback_display_name: 'Teammate',
+      };
+      let snapshot = { revision: '1'.repeat(32), members: [caller, other] };
+      const upstream = createBaseFetchMock({
+        permissions: ['TP'], gameMode: mode, tokenUserId: teamCaller,
+        teamRpc: () => jsonResponse(snapshot),
+      });
+      vi.stubGlobal('fetch', upstream);
+      const first = await worker.fetch(teamProgressRequest(mode), BASE_ENV);
+      expect(first.status).toBe(200);
+      const bytes = await first.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const etag = `W/"${Buffer.from(digest).subarray(0, 16).toString('hex')}"`;
+      expect(first.headers.get('ETag')).toBe(etag);
+      expect(JSON.parse(new TextDecoder().decode(bytes))).toMatchObject({
+        data: [
+          { userId: teamCaller, displayName: 'Stored', playerLevel: 20, gameEdition: 2 },
+          { userId: other.user_id, displayName: 'Teammate', playerLevel: 1, gameEdition: 5 },
+        ],
+        meta: { self: teamCaller, hiddenTeammates: [] },
+      });
+      const poll = () => teamProgressRequest(mode, { 'If-None-Match': `"old", ${etag.slice(2)}` });
+      const hash = vi.spyOn(crypto.subtle, 'digest');
+      try {
+        const next = await worker.fetch(poll(), {
+          ...BASE_ENV,
+          API_GATEWAY_LIMITER: makeLimiter({ allowed: true, remaining: 9 }),
+        });
+        expect(next.status).toBe(304);
+        expect(await next.text()).toBe('');
+        expect(next.headers.get('ETag')).toBe(etag);
+        expect(next.headers.get('Cache-Control')).toBe('private, max-age=15');
+        expect(next.headers.get('Vary')).toBe('Accept-Encoding, Authorization, Origin');
+        expect(next.headers.get('X-RateLimit-Limit')).toBe('1000');
+        expect(next.headers.get('X-RateLimit-Remaining')).toBe('9');
+        expect(next.headers.get('X-RateLimit-Reset')).toMatch(/^\d+$/);
+        expect(hash).toHaveBeenCalledTimes(1); // Only authentication hashes the token.
+      } finally {
+        hash.mockRestore();
+      }
+      snapshot = { revision: '2'.repeat(32), members: [caller] };
+      const solo = await worker.fetch(poll(), BASE_ENV);
+      expect(solo.status).toBe(200);
+      expect(solo.headers.get('ETag')).not.toBe(etag);
+      expect(await solo.json()).toMatchObject({ data: [{ userId: teamCaller }] });
+      const calls = upstream.mock.calls.filter(([url]) => String(url).endsWith('/rpc/read_api_team_progress'));
+      expect(calls).toHaveLength(3);
+      for (const [, init] of calls) {
+        expect(init?.method).toBe('POST');
+        expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json');
+        expect(JSON.parse(String(init?.body))).toEqual({ p_user_id: teamCaller, p_game_mode: mode });
+      }
+      expect(upstream.mock.calls.map(([url]) => String(url)).join('\n')).not.toMatch(
+        /team_memberships|user_game_mode_progress|user_progress|get_active_season_number|\/auth\/v1\//
+      );
+    }
+  );
+  it('does not turn an RPC failure into a 304 or a legacy read', async () => {
+    const upstream = createBaseFetchMock({
+      permissions: ['TP'], tokenUserId: teamCaller,
+      teamRpc: () => jsonResponse({ code: 'PGRST202' }, 500),
+    });
+    vi.stubGlobal('fetch', upstream);
+    const result = await worker.fetch(teamProgressRequest('pvp', { 'If-None-Match': '*' }), BASE_ENV);
+    await expectErrorResponse(result, 500, 'Internal server error');
+    expect(result.headers.get('X-RateLimit-Remaining')).toBe('10');
+    expect(upstream.mock.calls.some(([url]) => String(url).includes('team_memberships'))).toBe(false);
+  });
   it('falls back to the auth display name for a legacy non-string teammate name', async () => {
     const baseFetch = createBaseFetchMock({
       permissions: ['TP'],
