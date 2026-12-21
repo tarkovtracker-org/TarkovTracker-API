@@ -22,3 +22,14 @@ With Docker, Bash, Python 3 and curl available, `bash run-postgrest.sh` starts d
 2. Compare both backends in disposable staging using identical synthetic workloads (hot and distributed accounts; reads/writes; access denied, warm conditional responses, and quota exhaustion). Measure end-to-end p50/p95/p99, failures, DB CPU/locks/WAL and growth, using current traffic as a floor and peak headroom. Shadow would add writes and no savings; do not enable it by default.
 3. Move Pages separately. Its shared limiter covers rolling short and hourly protections, which must not silently change to per-location approximation. Preserve fail-closed endpoints and privacy-safe identifiers.
 4. Plan UTC-boundary switchover for the API and safe rolling-window migration for Pages. Do not split authoritative calls for one key across stores. Keep the old binding until the rollback window passes; coordinate rollback at a fresh window or reconcile state before switching. Add bounded cleanup for expired DB rows as part of the migration; do not change existing user quotas or production billing controls.
+
+### Local baseline (Dec 21, 2026)
+
+| Database | Distributed p95 (16,000 requests) | One-account p95 (3,200 requests, outcome write included) |
+| --- | ---: | ---: |
+| Stock PostgreSQL 16.15 | 1.065 ms | 36.535 ms |
+| Supabase PostgreSQL image 17.11 | 1.435 ms | 36.407 ms |
+
+Both runs completed with zero transaction failures. The hot-account case admitted exactly 1,000 and denied 2,200 on both engines. Local PostgREST 16.5 verified the anonymous/service-role boundary. These are local transaction timings, **not** a reason to switch production.
+
+For acceptance on a non-production Worker and database, compare over the same request shape, rate, payloads, regions and connection state. Require identical decisions and quota headers, no failure-rate regression, no sustained lock queue, and enough actual database capacity without a compute upgrade. Agree an end-to-end p95 budget with maintainers before testing. Check current Pages request volume and burst shapes separately: moving a shared IP limiter from the edge must not turn junk traffic into a database load problem.
