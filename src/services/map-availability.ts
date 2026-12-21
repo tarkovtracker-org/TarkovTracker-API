@@ -4,8 +4,10 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const TRACKER_TIMEOUT_MS = 2000;
 const MAX_ACTIVE_IDS = 4000;
 const MAX_AVAILABILITY_RESPONSE_BYTES = 1024 * 1024;
-type Availability = { activeTaskIds?: unknown; unchanged?: unknown; release?: unknown };
-async function readAvailability(response: Response): Promise<Availability | null> {
+// v2 is scoped to both the evaluator build and the catalog release. Older Pages
+// deployments can still evaluate fully, but their catalog-only tokens cannot prove equivalence.
+const VERIFIED_RELEASE = /^v2:[0-9a-f]{40}:(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$/;
+async function readAvailabilityText(response: Response): Promise<string | null> {
   const reader = response.body?.getReader();
   if (!reader) return null;
   try {
@@ -15,7 +17,7 @@ async function readAvailability(response: Response): Promise<Availability | null
     let text = '';
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return JSON.parse(text + decoder.decode()) as Availability | null;
+      if (done) return (text + decoder.decode()).trim();
       size += value.byteLength;
       if (size > MAX_AVAILABILITY_RESPONSE_BYTES) return null;
       text += decoder.decode(value, { stream: true });
@@ -57,16 +59,14 @@ export async function fetchMapAvailableTaskIds(
   progressData: UserProgressData | null
 ): Promise<Set<string> | null> {
   if (!env.MAP_AVAILABILITY_SERVICE_TOKEN) return null;
-  const result = await requestAvailability(
-    env,
-    mapAvailabilityBody(userId, mode, gameEdition, progressData)
-  );
+  const body = mapAvailabilityBody(userId, mode, gameEdition, progressData);
+  const result = await requestAvailability(env, body, new TextEncoder().encode(body).byteLength);
   return result?.ids ?? null;
 }
-async function postAvailability(env: Env, body: string) {
+async function postAvailability(env: Env, body: string, bodyBytes: number) {
   const token = env.MAP_AVAILABILITY_SERVICE_TOKEN;
   if (!token) return null;
-  if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) return null;
+  if (bodyBytes > MAX_BODY_BYTES) return null;
   try {
     const response = await fetch(TRACKER_ENDPOINT, {
       method: 'POST',
@@ -75,27 +75,49 @@ async function postAvailability(env: Env, body: string) {
       redirect: 'manual',
       signal: AbortSignal.timeout(TRACKER_TIMEOUT_MS),
     });
-    const data = await readAvailability(response);
-    const release = response.headers.get('X-Availability-Release') || undefined;
-    return { data, release };
+    const text = await readAvailabilityText(response);
+    if (!text) return null;
+    const release = response.headers.get('X-Availability-Release');
+    return { text, release: release && VERIFIED_RELEASE.test(release) ? release : undefined };
   } catch {
     return null;
   }
 }
-export async function probeAvailability(env: Env, mode: GameMode, knownRelease: string) {
-  const result = await postAvailability(env, JSON.stringify({ mode, knownRelease }));
-  return result?.data?.unchanged === true && result.data.release === knownRelease;
+export async function probeAvailability(env: Env, mode: GameMode, knownRelease: string): Promise<boolean> {
+  if (!VERIFIED_RELEASE.test(knownRelease)) return false;
+  const body = JSON.stringify({ mode, knownRelease });
+  const result = await postAvailability(env, body, new TextEncoder().encode(body).byteLength);
+  if (!result) return false;
+  try {
+    const data = JSON.parse(result.text) as { unchanged?: unknown; release?: unknown } | null;
+    return data?.unchanged === true && data.release === knownRelease;
+  } catch {
+    return false;
+  }
 }
-export async function requestAvailability(env: Env, body: string) {
-  const result = await postAvailability(env, body);
-  const ids = result?.data?.activeTaskIds;
-  if (
-    !Array.isArray(ids) ||
-    ids.length > MAX_ACTIVE_IDS ||
-    !ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)
-  )
+export async function requestAvailability(
+  env: Env,
+  body: string,
+  bodyBytes: number,
+  previousText?: string
+): Promise<{ ids: Set<string> | null; release?: string } | null> {
+  const result = await postAvailability(env, body, bodyBytes);
+  if (!result) return null;
+  const { text, release } = result;
+  // Null ids in a positive result means an exact previously validated response.
+  if (text === previousText) return { ids: null, release };
+  try {
+    const ids = (JSON.parse(text) as { activeTaskIds?: unknown } | null)?.activeTaskIds;
+    if (
+      !Array.isArray(ids) ||
+      ids.length > MAX_ACTIVE_IDS ||
+      !ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)
+    )
+      return null;
+    return { ids: new Set(ids), release };
+  } catch {
     return null;
-  return { ids: new Set(ids), release: result?.release };
+  }
 }
 export function mapTaskProgress(
   rows: ProgressResponseTask[],

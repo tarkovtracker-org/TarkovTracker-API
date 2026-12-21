@@ -26,8 +26,8 @@ export function extractGameModeData(row: UserProgressModeRow | null): UserProgre
  * Apply hideout auto-complete based on game edition
  */
 function applyHideoutAutoComplete(
-  hideoutModules: ProgressResponseHideoutModule[],
-  hideoutParts: ProgressResponseHideoutPart[],
+  hideoutModules: Map<string, ProgressResponseHideoutModule>,
+  hideoutParts: Map<string, ProgressResponseHideoutPart>,
   hideoutStations: TarkovHideoutStation[],
   gameEdition: number
 ): void {
@@ -51,22 +51,11 @@ function applyHideoutAutoComplete(
     });
   }
 }
-function markModuleComplete(modules: ProgressResponseHideoutModule[], id: string): void {
-  const existing = modules.find((m) => m.id === id);
-  if (existing) {
-    existing.complete = true;
-  } else {
-    modules.push({ id, complete: true });
-  }
+function markModuleComplete(modules: Map<string, ProgressResponseHideoutModule>, id: string): void {
+  modules.set(id, { id, complete: true });
 }
-function markPartComplete(parts: ProgressResponseHideoutPart[], id: string, count: number): void {
-  const existing = parts.find((p) => p.id === id);
-  if (existing) {
-    existing.complete = true;
-    existing.count = count;
-  } else {
-    parts.push({ id, complete: true, count });
-  }
+function markPartComplete(parts: Map<string, ProgressResponseHideoutPart>, id: string, count: number): void {
+  parts.set(id, { id, complete: true, count });
 }
 // Same defaults as the app's getTraderLevel/getTraderReputation for absent or unusable values.
 const DEFAULT_TRADER_LEVEL = 1;
@@ -156,16 +145,13 @@ export function transformProgress(
     return entry;
   });
   // Transform hideout modules
-  const hideoutModulesProgress: ProgressResponseHideoutModule[] = progressEntries(
-    progressData?.hideoutModules
-  ).map(([id, data]) => ({
-    id,
-    complete: data.complete === true,
-  }));
+  const modules = new Map<string, ProgressResponseHideoutModule>();
+  for (const [id, data] of progressEntries(progressData?.hideoutModules)) {
+    modules.set(id, { id, complete: data.complete === true });
+  }
   // Transform hideout parts
-  const hideoutPartsProgress: ProgressResponseHideoutPart[] = progressEntries(
-    progressData?.hideoutParts
-  ).map(([id, data]) => {
+  const parts = new Map<string, ProgressResponseHideoutPart>();
+  for (const [id, data] of progressEntries(progressData?.hideoutParts)) {
     const entry: ProgressResponseHideoutPart = {
       id,
       complete: data.complete === true,
@@ -173,15 +159,9 @@ export function transformProgress(
     if (typeof data.count === 'number' && data.count > 0) {
       entry.count = data.count;
     }
-    return entry;
-  });
-  // Apply hideout auto-complete based on game edition
-  applyHideoutAutoComplete(
-    hideoutModulesProgress,
-    hideoutPartsProgress,
-    hideoutStations,
-    gameEdition
-  );
+    parts.set(id, entry);
+  }
+  applyHideoutAutoComplete(modules, parts, hideoutStations, gameEdition);
   const displayName =
     (typeof progressData?.displayName === 'string' && progressData.displayName.trim()
       ? progressData.displayName.trim()
@@ -191,8 +171,8 @@ export function transformProgress(
   return {
     tasksProgress,
     taskObjectivesProgress,
-    hideoutModulesProgress,
-    hideoutPartsProgress,
+    hideoutModulesProgress: [...modules.values()],
+    hideoutPartsProgress: [...parts.values()],
     tradersProgress: transformTraders(progressData?.traders),
     displayName,
     userId,

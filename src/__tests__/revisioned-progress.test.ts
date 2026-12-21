@@ -2,7 +2,8 @@ import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAlia
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRevisionedGetProgress } from '../handlers/progress';
 import { handleGetTeamProgress } from '../handlers/team';
-import { conditionalReadResponse } from '../responses';
+import { conditionalReadResponse, representationBytes } from '../responses';
+import { requestAvailability } from '../services/map-availability';
 import { readApiProgress } from '../services/read-api-progress';
 import { getTaskIdAliases } from '../services/task-id-aliases';
 import { getHideoutStations, getTasks } from '../services/tarkov';
@@ -111,7 +112,10 @@ describe('private projection reuse', () => {
     vi.mocked(getTasks).mockResolvedValue([]);
     vi.mocked(getHideoutStations).mockResolvedValue([]);
     let preference = false;
-    let release = 'one';
+    const catalog = '%5B%22catalog%22%5D';
+    const versioned = (build: string) => 'v2:' + build.repeat(40) + ':' + catalog;
+    let release = versioned('a');
+    let activeId = 'one';
     let unchanged = true;
     const calls: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -120,7 +124,7 @@ describe('private projection reuse', () => {
       if (String(url).endsWith('/_internal/map-quest-availability')) {
         calls.push(args);
         if (args.knownRelease) return Response.json({ unchanged, release });
-        return Response.json({ activeTaskIds: [release] }, { headers: { 'X-Availability-Release': release } });
+        return Response.json({ activeTaskIds: [activeId] }, { headers: { 'X-Availability-Release': release } });
       }
       const hit = args.p_known_revision === 'r' && args.p_known_require_trader_levels === preference;
       return Response.json({ revision: 'r', game_edition: 1, tasks_require_trader_levels: preference,
@@ -129,18 +133,62 @@ describe('private projection reuse', () => {
     const read = () => handleRevisionedGetProgress(configured, account, null);
     const first = await read();
     expect(await read()).toBe(first);
-    expect(calls).toEqual([expect.objectContaining({ requireTraderLevels: false }), { mode, knownRelease: 'one' }]);
-    release = 'two';
-    expect((await read()).etag).not.toBe(first.etag);
+    expect(calls).toEqual([expect.objectContaining({ requireTraderLevels: false }), { mode, knownRelease: versioned('a') }]);
+    release = versioned('b');
+    activeId = 'two';
+    const second = await read();
+    expect(second.etag).not.toBe(first.etag);
     expect(calls[3]).toHaveProperty('progress');
     unchanged = false;
-    await read();
-    expect(calls[4]).toEqual({ mode, knownRelease: 'two' });
+    release = versioned('c');
+    expect(await read()).toBe(second);
+    expect(calls[4]).toEqual({ mode, knownRelease: versioned('b') });
     expect(calls[5]).toHaveProperty('progress');
+    unchanged = true;
+    expect(await read()).toBe(second);
+    expect(calls[6]).toEqual({ mode, knownRelease: versioned('c') });
     preference = true;
     await read();
-    expect(calls[6]).toMatchObject({ requireTraderLevels: true });
-    expect(calls).toHaveLength(7);
+    expect(calls[7]).toMatchObject({ requireTraderLevels: true });
+    expect(calls).toHaveLength(8);
+    // Old Pages deployed again: full evaluation is allowed, but forget the legacy release.
+    release = catalog;
+    unchanged = false;
+    const legacy = await read();
+    expect(legacy.etag).toBe(second.etag);
+    expect(calls[8]).toEqual({ mode, knownRelease: versioned('c') });
+    expect(calls[9]).toHaveProperty('progress');
+    expect(await read()).toBe(legacy);
+    expect(calls[10]).toHaveProperty('progress');
+    expect(calls).toHaveLength(11);
+  });
+  it('compares only exact trimmed canonical responses and enforces body bytes', async () => {
+    const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
+    const text = JSON.stringify({ activeTaskIds: ['a'] });
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(` ${text}\n`))
+      .mockResolvedValueOnce(Response.json({ activeTaskIds: [42] }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await requestAvailability(configured, '{}', 2, text)).toEqual({ ids: null, release: undefined });
+    expect(await requestAvailability(configured, '{}', 2, text)).toBeNull();
+    expect(await requestAvailability(configured, '{}', 1024 ** 2 + 1, text)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it('keeps full availability without trusting unversioned or malformed release headers', async () => {
+    const configured = { ...env, MAP_AVAILABILITY_SERVICE_TOKEN: 'test' };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ activeTaskIds: ['a'] }, {
+        headers: { 'X-Availability-Release': '%5B%5D' },
+      }))
+      .mockResolvedValueOnce(Response.json({ activeTaskIds: ['a'] }, {
+        headers: { 'X-Availability-Release': 'v2:' + 'A'.repeat(40) + ':%5B%5D' },
+      }));
+    vi.stubGlobal('fetch', fetcher);
+    for (let i = 0; i < 2; i++) {
+      expect(await requestAvailability(configured, '{}', 2)).toEqual({
+        ids: new Set(['a']),
+        release: undefined,
+      });
+    }
   });
   it.each(['pvp', 'pve', 'seasonal'] as const)('revalidates live map gates in %s', async (mode) => {
     const account = { ...token, user_id: 'map-' + mode, game_mode: mode };
@@ -172,10 +220,27 @@ describe('private projection reuse', () => {
     const first = await read(null);
     const repeat = await read(first.etag);
     expect(repeat).toBe(first);
-    expect(await read(null)).toBe(first);
+    if (!first.payload) throw new Error('Expected a full private read');
+    expect(first.gzipped).toBeUndefined();
+    const gzip = new Request('https://api.example/progress', {
+      headers: { 'Accept-Encoding': 'gzip, identity;q=0' },
+    });
+    const compressed = await (await conditionalReadResponse(gzip, first)).arrayBuffer();
+    const retained = first.gzipped;
+    expect(retained).toEqual(new Uint8Array(compressed));
+    expect(representationBytes(first)).toBe(first.payload.byteLength + compressed.byteLength);
+    const warm = await read(null);
+    expect(warm).toBe(first);
+    expect(await (await conditionalReadResponse(gzip, warm)).arrayBuffer()).toEqual(compressed);
+    expect(first.gzipped).toBe(retained);
+    first.retainGzip?.(new Uint8Array(384 * 1024));
+    expect(first.gzipped).toBe(retained);
     ids = ['b', 'a'];
     const reordered = await read(first.etag);
     expect(reordered.etag).not.toBe(first.etag);
+    if (!reordered.payload) throw new Error('Expected changed gates');
+    reordered.retainGzip?.(new Uint8Array(384 * 1024));
+    expect(reordered.gzipped).toBeUndefined();
     expect(new Set(calls).size).toBe(1);
     revision = 'v2';
     const changed = await read(reordered.etag);
