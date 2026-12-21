@@ -1,0 +1,11 @@
+reviews:
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: false
+    # Source-branch filters are not supported. Match the bot's login and the locales sync title.
+    ignore_usernames:
+      - 'dependabot[bot]'
+      - 'dependabot'
+    ignore_title_keywords:
+      - 'Crowdin'
