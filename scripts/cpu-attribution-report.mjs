@@ -84,7 +84,7 @@ function summarize(input) {
     observedServiceCpu = sumCpu(observedServiceCpu, row.cpuMs);
   });
   const eventByRequest = new Map();
-  readRows(callerEvents, ['requestId', 'route', 'caller', 'status', 'quota'], 'callerEvents', (row, path) => {
+  readRows(callerEvents === null ? [] : callerEvents, ['requestId', 'route', 'caller', 'status', 'quota'], 'callerEvents', (row, path) => {
     readRequest(row, path);
     requireValue(typeof row.caller === 'string' && callerPattern.test(row.caller), path + '.caller must be a pseudonymous key label');
     requireValue(Number.isInteger(row.status) && row.status >= 100 && row.status <= 599, path + '.status must be an HTTP status');
@@ -120,7 +120,7 @@ function summarize(input) {
     start, end, accountCpuMs, observedServiceCpu, completeServiceCpu,
     services: rank(byService.values()), routes: rank(byRoute.values()),
     callers: rank(byCaller.values()), totals, eventsWithoutCpu: eventByRequest.size,
-    routesAvailable: invocations !== null,
+    routesAvailable: invocations !== null, callerEventsAvailable: callerEvents !== null,
     gateway: byService.get('worker:' + GATEWAY),
   };
 }
@@ -158,8 +158,11 @@ function callerTable(callers) {
 function card(label, value, note) {
   return '<div class="card"><h3>' + escape(label) + '</h3><strong>' + escape(value) + '</strong><p>' + escape(note) + '</p></div>';
 }
+function excludedCallerEvents(count) {
+  return '<p class="muted">Caller events excluded for lack of a matching invocation CPU record: ' + format(count) + '.</p>';
+}
 function render(model) {
-  const { start, end, accountCpuMs, observedServiceCpu, completeServiceCpu, services, routes: routeRows, callers, totals, eventsWithoutCpu, routesAvailable, gateway } = model;
+  const { start, end, accountCpuMs, observedServiceCpu, completeServiceCpu, services, routes: routeRows, callers, totals, eventsWithoutCpu, routesAvailable, callerEventsAvailable, gateway } = model;
   const gap = accountCpuMs !== null ? accountCpuMs - completeServiceCpu : null;
   const hasComparableService = services.some((row) => row.coverage === 'complete');
   const nonReconciling = gap !== null && gap < 0;
@@ -194,17 +197,20 @@ function render(model) {
     (routesAvailable
       ? '<p class="muted">' + escape(gatewayNote) + '</p><div class="cards">' +
     card('Observed route CPU', format(totals.cpuMs) + ' ms', format(totals.requests) + ' invocation records across both routes.') +
-    card('Joined caller CPU', format(totals.joinedCpuMs) + ' ms', coverage(totals.joined, totals.requests) + ' of observed invocations joined; ' + coverage(totals.joinedCpuMs, totals.cpuMs) + ' of observed CPU.') +
-    card('No caller join', format(totals.cpuMs - totals.joinedCpuMs) + ' ms', 'Includes unsampled, not authenticated, or unmatched requests. Not evidence of abuse.') +
-    '</div><p class="muted">Caller events excluded for lack of a matching invocation CPU record: ' + format(eventsWithoutCpu) + '.</p>' +
-    table(['Route', 'Observed CPU (ms)', 'Requests', 'Joined CPU (ms)', 'Joined requests', 'CPU without caller (ms)'],
-      routeRows.map((row) => [row.name, meter(row.cpuMs, routeRows[0].cpuMs, 'Observed CPU compared with the highest route'), format(row.requests), format(row.joinedCpuMs), format(row.joined), format(row.cpuMs - row.joinedCpuMs)])) +
+    (callerEventsAvailable ? card('Joined caller CPU', format(totals.joinedCpuMs) + ' ms', coverage(totals.joined, totals.requests) + ' of observed invocations joined; ' + coverage(totals.joinedCpuMs, totals.cpuMs) + ' of observed CPU.') +
+    card('No caller join', format(totals.cpuMs - totals.joinedCpuMs) + ' ms', 'Includes unsampled, not authenticated, or unmatched requests. Not evidence of abuse.') : '') +
+    '</div>' + (callerEventsAvailable ? excludedCallerEvents(eventsWithoutCpu) : '') +
+    table(['Route', 'Observed CPU (ms)', 'Requests', ...(callerEventsAvailable ? ['Joined CPU (ms)', 'Joined requests', 'CPU without caller (ms)'] : [])],
+      routeRows.map((row) => [row.name, meter(row.cpuMs, routeRows[0].cpuMs, 'Observed CPU compared with the highest route'), format(row.requests),
+        ...(callerEventsAvailable ? [format(row.joinedCpuMs), format(row.joined), format(row.cpuMs - row.joinedCpuMs)] : [])])) +
+    (callerEventsAvailable ?
     '<h2>Callers · sampled, joined only</h2><p class="muted">Ranked by observed CPU, not total daily CPU. A key label is not a person. A 304 is an unchanged response, not proof of waste or abuse. CPU includes work for the full invocation, not just the handler.</p>' +
     '<details open><summary>Top 20 across both routes</summary>' + callerTable(callers.slice(0, 20)) + '</details>' +
     (callers.length > 20 ? '<details><summary>All ' + format(callers.length) + ' joined key labels</summary>' + callerTable(callers) + '</details>' : '') +
     routeRows.map((row) => '<details><summary>Top 20 for ' + escape(row.name) + '</summary>' + callerTable(rank(row.callers.values()).slice(0, 20)) + '</details>').join('')
+      : '<h2>Callers</h2><p class="muted">Caller attribution unavailable. No caller-event data was supplied; this does not mean zero caller events.</p>')
       : '<p class="muted">Route CPU and caller attribution unavailable. No invocation data was supplied; this does not mean zero traffic.</p>' +
-        '<p class="muted">Caller events excluded for lack of a matching invocation CPU record: ' + format(eventsWithoutCpu) + '.</p>') +
+        (callerEventsAvailable ? excludedCallerEvents(eventsWithoutCpu) : '')) +
     '<p class="muted">Internal only. Generated locally with no external calls. Apply the same access and retention controls to the report as its source data.</p></main></body></html>\n';
 }
 try {

@@ -63,6 +63,23 @@ describe('CPU attribution report CLI', () => {
     expect(empty.stdout).toContain('Observed route CPU</h3><strong>0 ms');
     expect(empty.stdout).not.toContain('Route CPU and caller attribution unavailable');
   });
+  it('keeps route totals when caller telemetry is unavailable, without inventing zero caller CPU', () => {
+    const missing = run((data) => { data.callerEvents = null; });
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toContain('Observed route CPU</h3><strong>475 ms');
+    expect(missing.stdout).toContain('4 invocation records across both routes.');
+    expect(missing.stdout).toContain('Caller attribution unavailable.');
+    expect(missing.stdout).not.toMatch(/Joined caller CPU|No caller join|Caller events excluded|CPU without caller/);
+    const empty = run((data) => { data.callerEvents = []; });
+    expect(empty.status).toBe(0);
+    expect(empty.stdout).toContain('Joined caller CPU</h3><strong>0 ms');
+    expect(empty.stdout).toContain('No caller join</h3><strong>475 ms');
+    expect(empty.stdout).not.toContain('Caller attribution unavailable.');
+    const neither = run((data) => { data.invocations = null; data.callerEvents = null; });
+    expect(neither.status).toBe(0);
+    expect(neither.stdout).toContain('Route CPU and caller attribution unavailable');
+    expect(neither.stdout).not.toContain('Caller events excluded');
+  });
   it('rejects duplicate, mismatched and overshared log rows without echoing values', () => {
     const cases: Array<[(data: ReturnType<typeof input>) => void, string]> = [
       [(data) => { data.invocations.push(data.invocations[0]); }, 'duplicates an invocation'],

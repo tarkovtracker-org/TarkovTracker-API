@@ -118,8 +118,10 @@ with a matching event. In `invocations` project only `requestId`, canonical `rou
 `cpuMs`. In `callerEvents` include the same request ID and the custom event's `route`, `caller`,
 `status`, and `quota` (omit the event name). Never include other log fields. Use `invocations: null`
 when route observations are unavailable. Use an empty invocation array only after verifying the
-query covered both routes and returned no matching invocations. Use `callerEvents: []` when no
-caller events are available. The report does not query Cloudflare or extrapolate samples.
+query covered both routes and returned no matching invocations. Use `callerEvents: null` when
+caller-event logs are unavailable; the report still shows observed route totals without attributing
+them to callers. Use `callerEvents: []` only when the query ran and returned no matching caller
+events. The report does not query Cloudflare or extrapolate samples.
 
 The top section answers which services are visible against the account meter. The route and caller
 sections show **observed** CPU, matched coverage, and 304s to help distinguish repeated unchanged
