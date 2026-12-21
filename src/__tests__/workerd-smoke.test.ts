@@ -3,6 +3,7 @@ import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAlia
 import { fileURLToPath, URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHarness, type TestHarness } from 'wrangler';
+import type { Env } from '../types';
 const GATEWAY_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SUPABASE_URL = 'https://supabase.example/project';
 const jsonResponse = (payload: unknown): Response =>
@@ -49,7 +50,8 @@ const latchBeforeSettlement = (latch: Promise<void>, pending: Promise<unknown>[]
 const createOutboundFetchMock = (
   requests: OutboundRequest[],
   unhandledUrls: string[],
-  manifest: unknown = aliasFixture
+  manifest: unknown = aliasFixture,
+  userId = 'runtime-user'
 ) =>
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(requestUrl(input));
@@ -59,7 +61,7 @@ const createOutboundFetchMock = (
       return jsonResponse([
         {
           token_id: 'runtime-token',
-          user_id: 'runtime-user',
+          user_id: userId,
           permissions: ['GP', 'WP'],
           game_mode: 'seasonal',
           note: 'runtime smoke',
@@ -129,7 +131,8 @@ describe('api-gateway workerd smoke', () => {
   const makeHarness = (
     enableAliases = false,
     enableProgressRevision = false,
-    availabilityToken?: string
+    availabilityToken?: string,
+    postgresQuotaLab = false
   ) =>
     createTestHarness({
       root: GATEWAY_ROOT,
@@ -137,6 +140,9 @@ describe('api-gateway workerd smoke', () => {
         {
           configPath: './wrangler.toml',
           vars: {
+            ...(postgresQuotaLab
+              ? { API_HOST: 'quota-lab.invalid', DAILY_QUOTA_BACKEND: 'postgres' }
+              : {}),
             TASK_ID_ALIASES_ENABLED: String(enableAliases),
             PROGRESS_READ_REVISION_ENABLED: String(enableProgressRevision),
           },
@@ -158,6 +164,138 @@ describe('api-gateway workerd smoke', () => {
     await harness?.close();
     vi.unstubAllGlobals();
   }, 30_000);
+  it('serves quota headers and preserves fail-open through the disposable Postgres RPC adapter', async () => {
+    await harness?.close();
+    harness = makeHarness(false, false, undefined, true);
+    await harness.listen();
+    const requests: OutboundRequest[] = [];
+    const unhandledUrls: string[] = [];
+    const outbound = createOutboundFetchMock(requests, unhandledUrls);
+    const calls: unknown[] = [];
+    const now = Date.now();
+    const resetAt = Math.floor(now / 86_400_000) * 86_400_000 + 86_400_000;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!requestUrl(input).endsWith('/rpc/consume_api_daily_quota')) return outbound(input, init);
+        const raw = input instanceof Request
+          ? await input.clone().text()
+          : await new Response(init?.body).text();
+        calls.push(JSON.parse(raw));
+        if (calls.length === 3) return new Response(null, { status: 503 });
+        return jsonResponse([{
+          allowed: calls.length === 1,
+          remaining: 0,
+          reset_at: new Date(resetAt).toISOString(),
+        }]);
+      })
+    );
+    const worker = harness.getWorker();
+    const request = { headers: { Authorization: 'Bearer SZN_workerd_test', 'User-Agent': 'RuntimeSmoke/1.0' } };
+    const anonymous = await worker.fetch('https://quota-lab.invalid/token', {
+      headers: { 'User-Agent': 'RuntimeSmoke/1.0' },
+    });
+    expect(anonymous.status).toBe(401);
+    expect(calls).toHaveLength(0);
+    const first = await worker.fetch('https://quota-lab.invalid/token', request);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('X-RateLimit-Limit'), JSON.stringify(harness.getLogs())).toBe('1000');
+    expect(first.headers.get('X-RateLimit-Remaining')).toBe('0');
+    expect(first.headers.get('X-RateLimit-Reset')).toBe(String(resetAt / 1000));
+    const denied = await worker.fetch('https://quota-lab.invalid/token', request);
+    expect(denied.status).toBe(429);
+    expect(denied.headers.get('X-RateLimit-Remaining')).toBe('0');
+    expect(Number(denied.headers.get('Retry-After'))).toBeGreaterThan(0);
+    const cached = await worker.fetch('https://quota-lab.invalid/token', request);
+    expect(cached.status).toBe(429);
+    expect(calls).toHaveLength(2);
+    const malformed = await worker.fetch('https://quota-lab.invalid/progress/tasks', {
+      ...request,
+      method: 'POST',
+      headers: { ...request.headers, 'Content-Type': 'application/json' },
+      body: '{',
+    });
+    expect(malformed.status).toBe(400);
+    expect(malformed.headers.get('X-RateLimit-Limit')).toBeNull();
+    expect(calls).toEqual([
+      { p_user_id: 'runtime-user', p_kind: 'read', p_limit: 1000 },
+      { p_user_id: 'runtime-user', p_kind: 'read', p_limit: 1000 },
+      { p_user_id: 'runtime-user', p_kind: 'write', p_limit: 100 },
+    ]);
+    expect(unhandledUrls).toEqual([]);
+  });
+  it.skipIf(!process.env.QUOTA_LAB_POSTGREST_ORIGIN && !process.env.QUOTA_LAB_POSTGREST_JWT)(
+    'enforces real disposable PostgREST quotas through Workerd',
+    async () => {
+      const rawOrigin = process.env.QUOTA_LAB_POSTGREST_ORIGIN;
+      const fixtureJwt = process.env.QUOTA_LAB_POSTGREST_JWT;
+      if (!rawOrigin || !fixtureJwt) throw new Error('Both disposable quota fixture settings are required');
+      const origin = URL.parse(rawOrigin);
+      if (!origin || origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' ||
+          !origin.port || origin.username || origin.password || origin.pathname !== '/' ||
+          origin.search || origin.hash) {
+        throw new Error('Only a disposable IPv4 loopback PostgREST origin is supported');
+      }
+      const user = '00000000-0000-0000-0000-000000000089';
+      await harness?.close();
+      harness = makeHarness(false, false, undefined, true);
+      await harness.listen();
+      const calls: string[] = [];
+      const unhandledUrls: string[] = [];
+      const requests: OutboundRequest[] = [];
+      const outbound = createOutboundFetchMock(requests, unhandledUrls, aliasFixture, user);
+      const networkFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (requestUrl(input) !== SUPABASE_URL + '/rest/v1/rpc/consume_api_daily_quota') {
+          return outbound(input, init);
+        }
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+        expect(method).toBe('POST');
+        const raw = input instanceof Request
+          ? await input.clone().text()
+          : await new Response(init?.body).text();
+        expect(JSON.parse(raw)).toEqual({ p_user_id: user, p_kind: 'read', p_limit: 1000 });
+        calls.push(method);
+        return networkFetch(new URL('/rpc/consume_api_daily_quota', origin), {
+          method,
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + fixtureJwt },
+          body: raw,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(3000),
+        });
+      }));
+      const request = {
+        headers: { Authorization: 'Bearer SZN_workerd_test', 'User-Agent': 'RuntimeSmoke/1.0' },
+      };
+      const worker = harness.getWorker();
+      for (const [status, remaining] of [[200, '1'], [200, '0'], [429, '0'], [429, '0']] as const) {
+        const response = await worker.fetch('https://quota-lab.invalid/token', request);
+        expect(response.status).toBe(status);
+        expect(response.headers.get('X-RateLimit-Remaining')).toBe(remaining);
+        expect(response.headers.get('X-RateLimit-Limit')).toBe('1000');
+        const resetAt = Number(response.headers.get('X-RateLimit-Reset'));
+        expect(resetAt).toBeGreaterThan(Date.now() / 1000);
+        expect(resetAt % 86_400).toBe(0);
+        if (status === 429) expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(0);
+        await response.text();
+      }
+      expect(calls).toEqual(['POST', 'POST', 'POST']);
+      expect(unhandledUrls).toEqual([]);
+      const { API_GATEWAY_LIMITER } = await harness.getWorker<Env>().getEnv();
+      const limiter = API_GATEWAY_LIMITER.get(API_GATEWAY_LIMITER.idFromName('parity-lab:' + user));
+      for (const [allowed, remaining] of [[true, 1], [true, 0], [false, 0]] as const) {
+        const response = await limiter.fetch('https://rate-limit', {
+          method: 'POST',
+          body: JSON.stringify({ limit: 2, windowSec: 86_400, anchor: 'utc-day' }),
+        });
+        expect(await response.json()).toMatchObject({
+          allowed,
+          remaining,
+          resetAt: (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000,
+        });
+      }
+    }
+  );
   it.each([204, 503])(
     'retains delayed lifetime fallback after the response (PATCH %s)',
     async (status) => {

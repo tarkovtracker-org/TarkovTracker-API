@@ -203,7 +203,7 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
     }
   }
 }
-function unavailable(reason: LimiterUnavailableReason): RateLimitResult {
+export function unavailableRateLimit(reason: LimiterUnavailableReason): RateLimitResult {
   return {
     allowed: false,
     unavailable: true,
@@ -254,10 +254,10 @@ async function callRateLimiter(
     const durationMs = Date.now() - startedAt;
     if (error instanceof Error && error.name === 'AbortError') {
       console.warn('rateLimit timeout', { action, durationMs, timeoutMs: RATE_LIMIT_TIMEOUT_MS });
-      return unavailable('timeout');
+      return unavailableRateLimit('timeout');
     }
     console.error('rateLimit error', { action, durationMs, error });
-    return unavailable('fetch_error');
+    return unavailableRateLimit('fetch_error');
   } finally {
     clearTimeout(timeout);
   }
@@ -287,7 +287,7 @@ function isResetAt(
     value <= maxResetAt + UTC_RESET_SKEW_MS
   );
 }
-function normalizeLimiterPayload(
+export function normalizeLimiterPayload(
   data: LimiterPayload,
   limit: number,
   windowSec: number,
@@ -318,16 +318,16 @@ async function parseRateLimitResponse(
   windowSec: number,
   anchor?: RateLimitAnchor
 ): Promise<RateLimitResult> {
-  if (!response.ok) return unavailable('http_status');
+  if (!response.ok) return unavailableRateLimit('http_status');
   let data: unknown;
   try {
     data = await response.json();
   } catch {
-    return unavailable('bad_json');
+    return unavailableRateLimit('bad_json');
   }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return unavailable('bad_json');
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return unavailableRateLimit('bad_json');
   return (
-    normalizeLimiterPayload(data as LimiterPayload, limit, windowSec, anchor) ?? unavailable('bad_json')
+    normalizeLimiterPayload(data as LimiterPayload, limit, windowSec, anchor) ?? unavailableRateLimit('bad_json')
   );
 }
 export async function rateLimit(
