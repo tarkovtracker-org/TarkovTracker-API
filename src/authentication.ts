@@ -4,11 +4,11 @@ import { rateLimit } from './rateLimiter';
 import { errorResponse, rateLimitHeaders, retryAfterSeconds } from './responses';
 import { resolveTier } from './services/supporter';
 import { recordUsage } from './services/usage';
+import type { ApiTier } from './limits';
 import type { RateLimitResult } from './rateLimiter';
 import type { ApiToken, Env, Permission } from './types';
 type Action = 'progress-read' | 'progress-write' | 'token-info';
 type UsageKind = 'read' | 'write';
-type ApiTier = Awaited<ReturnType<typeof resolveTier>>;
 export type QuotaDecision = {
   tokenId: string;
   userId: string;
@@ -210,10 +210,10 @@ export async function dailyQuota(
 }
 async function enforceDailyQuota(
   context: AuthenticationContext,
-  token: ApiToken
+  token: ApiToken,
+  tier: ApiTier
 ): Promise<AuthSuccess | Response> {
   const kind: UsageKind = context.action === 'progress-write' ? 'write' : 'read';
-  const tier = await resolveTier(context.env, token.user_id);
   const limits = TIER_LIMITS[tier];
   const limit = kind === 'write' ? limits.writesPerDay : limits.readsPerDay;
   const daily = await dailyQuota(context.env, token.user_id, kind, limit);
@@ -255,5 +255,6 @@ export async function authenticateAndRateLimit(
       context.requestOrigin
     );
   }
-  return enforceDailyQuota(context, validation.token);
+  const tier = validation.tier ?? (await resolveTier(context.env, validation.token.user_id));
+  return enforceDailyQuota(context, validation.token, tier);
 }

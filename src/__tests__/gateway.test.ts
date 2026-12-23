@@ -6,6 +6,7 @@ import worker, { ApiGatewayRateLimiter } from '../index';
 import { getHideoutStations, getTasks } from '../services/tarkov';
 import { catalogMemoryCache, deleteMemoryCache, setMemoryCache } from '../utils/memory-cache';
 import type { Env, GameMode } from '../types';
+import { authResult } from './auth-fixture';
 const makeLimiter = (
   payload: { allowed: boolean; remaining: number; resetAt?: number } = {
     allowed: true,
@@ -51,7 +52,6 @@ const jsonResponse = (payload: unknown, status = 200) =>
 function mockAccountRequest(url: string, method = 'GET'): Response {
   const { origin, pathname } = new URL(url);
   if (origin === BASE_ENV.SUPABASE_URL) {
-    if (method === 'GET' && pathname === '/rest/v1/supporter_entitlements') return jsonResponse([]);
     if (method === 'POST' && pathname === '/rest/v1/rpc/record_api_usage') {
       return jsonResponse({ ok: true });
     }
@@ -138,20 +138,8 @@ const createBaseFetchMock = ({
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.includes('/rest/v1/api_tokens')) {
-      return jsonResponse([
-        {
-          token_id: 'token-1',
-          user_id: 'user-1',
-          token_hash: 'hash',
-          permissions,
-          game_mode: gameMode,
-          note: 'test',
-          is_active: true,
-          usage_count: 0,
-          expires_at: null,
-        },
-      ]);
+    if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) {
+      return jsonResponse({ ...authResult, permissions, game_mode: gameMode });
     }
     if (url.includes('/rest/v1/rpc/increment_token_usage')) {
       return jsonResponse({ ok: true });
@@ -269,7 +257,6 @@ const createBaseFetchMock = ({
   });
 beforeEach(() => {
   clearDailyDenials();
-  deleteMemoryCache('tier:user-1');
   deleteMemoryCache('user-display:user-1');
   deleteMemoryCache('user-display:user-2');
   catalogMemoryCache.delete('tarkov:tasks:regular');
@@ -361,9 +348,7 @@ describe('api-gateway', () => {
       BASE_ENV
     );
     await expectErrorResponse(res, 401, 'Invalid token format');
-    expect(
-      fetchMock.mock.calls.some((call) => String(call[0]).includes('/rest/v1/api_tokens'))
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
   it('rejects a token whose prefix contradicts its stored game mode', async () => {
     const fetchMock = createBaseFetchMock({ permissions: ['GP'], gameMode: 'pve' });
@@ -530,10 +515,15 @@ describe('api-gateway', () => {
       BASE_ENV
     );
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { success: boolean; token: string; owner: string };
-    expect(body.success).toBe(true);
-    expect(body.token).toBe('PVP_abc123');
-    expect(body.owner).toBe('user-1');
+    await expect(res.json()).resolves.toEqual({
+      success: true,
+      token: 'PVP_abc123',
+      owner: 'user-1',
+      permissions: ['GP'],
+      note: 'test',
+      calls: 0,
+      gameMode: 'pvp',
+    });
   });
   it('exposes rate-limit headers on successful responses', async () => {
     vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'] }));
@@ -1521,21 +1511,7 @@ describe('api-gateway', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/rest/v1/api_tokens')) {
-        return jsonResponse([
-          {
-            token_id: 'token-1',
-            user_id: 'user-1',
-            token_hash: 'hash',
-            permissions: ['GP'],
-            game_mode: 'pvp',
-            note: 'test',
-            is_active: true,
-            usage_count: 0,
-            expires_at: null,
-          },
-        ]);
-      }
+      if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) return jsonResponse(authResult);
       if (url.includes('/rest/v1/rpc/increment_token_usage')) {
         return jsonResponse({ ok: true });
       }

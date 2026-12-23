@@ -29,8 +29,9 @@ sequenceDiagram
   alt abuse gate denies
     W-->>C: 429 + Retry-After (pre-auth, no X-RateLimit-*)
   end
-  W->>SB: api_tokens lookup (token hash)
-  W->>SB: supporter_entitlements tier (60s cache)
+  W->>SB: authenticate_api_token (SHA-256 hash)
+  SB-->>W: Token fields and effective tier, or null
+  W->>W: Check mode, active flag, expiry and permission
   W->>DO: daily-read:{user_id} (utc-day anchor, automatic expiry)
   alt DO unavailable
     W-->>C: 200 or 304 (fail open, no X-RateLimit-* headers)
@@ -65,8 +66,14 @@ sequenceDiagram
 2. **Pre-auth abuse gate.** A Cloudflare Workers Rate Limiting binding (`API_ABUSE_LIMITER`) keys
    on `CF-Connecting-IP` and shields the `api_tokens` lookup from token-rotation floods. It is
    infrastructure protection, not a customer quota, and fails open on binding errors.
-3. **Token auth.** `src/auth.ts` validates the bearer token against
-   `api_tokens` by hash and checks the permission (`GP`/`TP`/`WP`).
+3. **Token auth.** After checking the prefix, `src/auth.ts` hashes the bearer token and
+   `src/services/api-token.ts` posts only the SHA-256 hex digest as `p_token_hash` to the
+   service-only `authenticate_api_token` RPC. No token lookup is cached. A scalar JSON `null`
+   means no match (401); a match contains the ten selected token fields (no hash) and the
+   effective tier. The Worker checks mode, active flag, expiry and permission (`GP`/`TP`/`WP`)
+   before accounting. The tier is separate from the token and never added to `/token`.
+   Only HTTP 400 or 404 with `PGRST202` in a bounded JSON error body permits the old
+   `api_tokens` lookup. Other failures, including invalid results, return 500 without retry.
    After successful validation, the request's `ExecutionContext.waitUntil` retains the entire
    lifetime-accounting operation, including any permitted fallback, without blocking the response.
    This attempts one atomic `increment_token_usage` RPC before daily-quota enforcement, so valid
@@ -82,10 +89,12 @@ sequenceDiagram
    `token_usage_outcome` with a fixed operation/outcome and optional HTTP status, without tokens,
    keys, user payloads, response bodies, or exception messages. Accounting stays best effort:
    `waitUntil` is bounded by the runtime and does not provide durable or exactly-once delivery.
-4. **Tier + daily quota.** `resolveTier` reads `public.supporter_entitlements` (falling back to
-   `public.supporters` only when that view is missing; cached up to 60s), then at most one
-   `ApiGatewayRateLimiter` Durable Object call (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry)
-   admits or denies the request. An isolate may reuse a confirmed exhausted quota until reset at
+4. **Tier + daily quota.** Quota and usage accounting use the RPC tier directly, including
+   `free`. Only after a successful legacy token check does `resolveTier` read
+   `public.supporter_entitlements` (falling back to `public.supporters` only when that view is
+   missing; cached up to 60s). At most one `ApiGatewayRateLimiter` Durable Object call
+   (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry) admits or denies the request.
+   An isolate may reuse a confirmed exhausted quota until reset at
    the same or a lower limit, without another call. The quota counts admitted requests — downstream Supabase failures
    do not trigger refunds. The daily quota fails open on DO unavailability.
 5. **Data fetch.** `src/handlers/progress.ts` selects the token mode's

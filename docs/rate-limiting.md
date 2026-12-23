@@ -9,9 +9,8 @@ Supabase Auth limits belong to TarkovTracker
 flowchart LR
   C[External client + API token] --> W[api-gateway Worker]
   W --> ABUSE[IP abuse gate<br/>Cloudflare Rate Limiting binding]
-  ABUSE --> AUTH[Validate token hash]
-  AUTH --> TIER[Resolve supporter tier]
-  TIER --> DAILY[DO daily quota<br/>utc-day window]
+  ABUSE --> AUTH[Validate token and resolve tier<br/>authenticate_api_token RPC]
+  AUTH --> DAILY[DO daily quota<br/>utc-day window]
   DAILY --> HANDLER[Progress / team handlers]
   HANDLER --> DB[(Supabase)]
   W --> USAGE[record_api_usage RPC<br/>api_usage_daily]
@@ -24,6 +23,9 @@ flowchart LR
   60 seconds) keyed `api:<CF-Connecting-IP>`, before token lookup. Per-location and eventually
   consistent; it shields `api_tokens` and Supabase from floods. `period` must equal
   `ABUSE_GATE_PERIOD_SEC` in `src/limits.ts`.
+- **Tier.** The service-only `authenticate_api_token` lookup returns the effective tier on
+  every request. Neither the token nor this tier is cached, even for cached denials. Only the
+  [missing-RPC fallback](./progress-api.md#flow) uses the separate 60-second tier cache.
 - **Daily quota.** At most one `ApiGatewayRateLimiter` Durable Object call per request (none when
   the abuse gate or token checks reject it first), keyed
   `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, automatic expiry. Limits are
