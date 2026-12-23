@@ -199,12 +199,20 @@ or the credential is absent, saved progress remains available with `taskAvailabi
 and no `active` flags.
 
 The Worker asks Tracker on every personal request, including conditional reads. With revision
-reads enabled, the RPC checks the current revision and edition before the Worker reuses a
-previous availability request body. It also rechecks the fallback display name, aliases and public catalogs.
-Only an identical ordered set of active IDs permits reuse of the private payload and ETag.
+reads enabled, `read_api_progress_v2` checks revision, edition and trader-level preference.
+The Worker rechecks fallback display name, aliases and public catalogs. A matching account,
+mode and season can send just `{ mode, knownRelease }` for a previously verified
+`X-Availability-Release`. A reusable release is `v2:<full lowercase build SHA>:<encoded catalog identity>`,
+so evaluator changes invalidate cached projections even when catalog data is unchanged.
+Only `unchanged: true` with that exact release permits direct reuse; legacy releases require full evaluation.
+Missing, mismatched or failed probes require full evaluation, including explicit `false` preferences.
+A failed probe followed by evaluation can cost two Pages requests and two timeout windows.
+Without a verified release, only an identical ordered set of evaluated IDs permits reuse.
+A missing v2 signature (400/404 `PGRST202`) uses v1 without preference-bearing validators;
+Pages resolves the preference and full evaluations continue on every legacy read.
 A changed projection rebuilds the response. An outage clears the entry and returns saved
 progress without active flags. The isolate holds at most 32 such entries, each limited to
-384 KiB of RPC text, availability request text, active IDs and payload (4 MiB total).
+384 KiB of RPC text, availability request text, release, active IDs and identity/gzip payload bytes (4 MiB total).
 Changed gates or outages reparse the original snapshot. No credentials or request headers
 are retained.
 
@@ -264,7 +272,7 @@ are retained.
 - With `PROGRESS_READ_REVISION_ENABLED=true` and no availability service credential, the solo route
   keeps up to 512 prior validators
   per isolate. After authentication and quota enforcement, a known ETag can use the
-  `read_api_progress` RPC to compare the row revision and edition without returning the progress
+  `read_api_progress_v2` RPC to compare revision, edition and preference without returning the progress
   JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
   invalidated validators use the full data from the same RPC and regenerate the payload ETag.
   Team reads use the existing path without a projection cache.
@@ -278,7 +286,9 @@ are retained.
   The first gzip response for a resident read buffers compression before sending; nonresident and
   team reads still stream. No pending compression or response headers are shared. The map request's
   UTF-8 size is reused; only a trimmed byte-for-byte match to canonical, previously validated
-  active-ID JSON skips parsing. Live gates are still checked on every map request. Task and objective
+  active-ID JSON skips parsing on full evaluations. Even on a match, replace the stored release
+  with the evaluation's verified header or clear it if absent. This preserves resident gzip bytes
+  without allowing stale release probes. Every map request still contacts Tracker. Task and objective
   validation indexes belong to frozen catalogs; team and hideout indexes are request-local.
 - gzip is applied when the client accepts it and the payload clears the 1 KiB size threshold, or
   when the client accepts gzip but explicitly refused identity (`identity;q=0`), in which case

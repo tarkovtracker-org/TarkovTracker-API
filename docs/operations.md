@@ -122,7 +122,13 @@ See [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16) for 
 ## Conditional solo progress rollout
 
 The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's
-`read_api_progress` RPC and revision trigger. Compare warm conditional reads and full reads by
+`read_api_progress` RPC and revision trigger. Before deploying preference-aware reads, verify
+Tracker migration `20261220020000_gateway_accounting.sql` exposes `read_api_progress_v2` to the
+service role in PostgREST, and that production Pages answers authenticated release probes with
+build-scoped `v2:<build SHA>:<encoded catalog identity>` releases (Tracker #1890). Older Pages
+releases stay compatible with full evaluations, but probe reuse stays disabled.
+Deploy SQL, then Pages, then the approved Worker. Roll back the Worker first; keep the v1 RPC.
+Compare warm conditional reads and full reads by
 mode and payload size, and monitor latency and errors. Set the flag back to `false` to restore
 the previous read path.
 

@@ -2364,8 +2364,9 @@ describe('api-gateway', () => {
         .mockResolvedValueOnce(new Response(null, { status: 503 }));
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         if (String(input).endsWith('/_internal/map-quest-availability')) return projection();
-        if (String(input).endsWith('/rest/v1/rpc/read_api_progress')) {
+        if (String(input).endsWith('/rest/v1/rpc/read_api_progress_v2')) {
           return jsonResponse({
+            tasks_require_trader_levels: true,
             revision: 'fixture-revision',
             unchanged: Boolean(JSON.parse(String(init?.body)).p_known_revision),
             game_edition: 1,
@@ -2476,12 +2477,13 @@ describe('api-gateway', () => {
     const baseFetch = createBaseFetchMock({ permissions: ['GP'] });
     const knownRevisions: Array<string | null> = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (String(url).endsWith('/rest/v1/rpc/read_api_progress')) {
+      if (String(url).endsWith('/rest/v1/rpc/read_api_progress_v2')) {
         const { p_known_revision } = JSON.parse(String(init?.body));
         knownRevisions.push(p_known_revision);
         const unchanged = p_known_revision === 'catalog-cache-test';
         return jsonResponse({
           revision: 'catalog-cache-test',
+          tasks_require_trader_levels: true,
           game_edition: 1,
           unchanged,
           progress_data: unchanged ? null : { level: 5, displayName: 'Test player' },
