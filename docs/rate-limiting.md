@@ -28,8 +28,9 @@ flowchart LR
   the abuse gate or token checks reject it first), keyed
   `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, automatic expiry. Limits are
   `TIER_LIMITS` in `src/limits.ts`. A unit is consumed when an authenticated request is admitted;
-  downstream failures are not refunded. There is no burst bucket, IP backstop or refund
-  reconciliation; reintroducing any of them is a regression.
+  downstream failures are not refunded. There is no burst bucket, IP backstop or refund of
+  admitted requests; reintroducing any of them is a regression. The disabled lease experiment
+  below may return only reserved units that were never spent.
   The gateway accepts UTC-midnight reset timestamps up to five seconds outside its local window
   to allow for transit time and clock differences. After tier resolution, an isolate can reuse a
   zero-remaining denial for the same user and operation until reset, only at an equal or lower
