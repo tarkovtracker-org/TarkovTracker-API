@@ -63,17 +63,6 @@
       ],
       "returns": "jsonb"
     },
-    "read_api_progress_v2": {
-      "args": [
-        ["p_user_id", "uuid"],
-        ["p_game_mode", "text"],
-        ["p_season_number", "smallint"],
-        ["p_known_revision", "text"],
-        ["p_known_game_edition", "integer"],
-        ["p_known_require_trader_levels", "boolean"]
-      ],
-      "returns": "jsonb"
-    },
     "record_api_gateway_accounting": {
       "args": [
         ["p_user_id", "uuid"],
