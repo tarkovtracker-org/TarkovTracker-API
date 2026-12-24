@@ -41,6 +41,10 @@
     }
   },
   "functions": {
+    "authenticate_api_token": {
+      "args": [["p_token_hash", "text"]],
+      "returns": "jsonb"
+    },
     "get_progress_task_id_aliases": {
       "args": [],
       "returns": "jsonb"
@@ -83,6 +87,13 @@
         ["p_reset_at_ms", "bigint"]
       ],
       "returns": "void"
+    },
+    "read_api_team_progress": {
+      "args": [
+        ["p_user_id", "uuid"],
+        ["p_game_mode", "text"]
+      ],
+      "returns": "jsonb"
     },
     "merge_progress_data": {
       "args": [

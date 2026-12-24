@@ -3,6 +3,15 @@ import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAlia
 import { fileURLToPath, URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHarness, type TestHarness } from 'wrangler';
+import { authResult } from './auth-fixture';
+const runtimeAuth = {
+  ...authResult,
+  token_id: 'runtime-token',
+  user_id: 'runtime-user',
+  permissions: ['GP', 'WP'],
+  game_mode: 'seasonal',
+  note: 'runtime smoke',
+};
 const GATEWAY_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SUPABASE_URL = 'https://supabase.example/project';
 const jsonResponse = (payload: unknown): Response =>
@@ -55,26 +64,12 @@ const createOutboundFetchMock = (
     const url = new URL(requestUrl(input));
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     requests.push({ method, url: url.toString() });
-    if (url.pathname === '/project/rest/v1/api_tokens') {
-      return jsonResponse([
-        {
-          token_id: 'runtime-token',
-          user_id: 'runtime-user',
-          permissions: ['GP', 'WP'],
-          game_mode: 'seasonal',
-          note: 'runtime smoke',
-          is_active: true,
-          usage_count: 0,
-          last_used_at: null,
-          created_at: null,
-          expires_at: null,
-        },
-      ]);
+    if (method === 'POST' && url.pathname === '/project/rest/v1/rpc/authenticate_api_token') {
+      return jsonResponse(runtimeAuth);
     }
     if (url.pathname === '/project/rest/v1/rpc/increment_token_usage') {
       return jsonResponse({ ok: true });
     }
-    if (url.pathname === '/project/rest/v1/supporter_entitlements') return jsonResponse([]);
     if (url.pathname === '/project/rest/v1/rpc/record_api_usage') {
       return jsonResponse({ ok: true });
     }
@@ -158,6 +153,41 @@ describe('api-gateway workerd smoke', () => {
   afterEach(async () => {
     await harness?.close();
     vi.unstubAllGlobals();
+  }, 30_000);
+  it.each([
+    ['pvp', 'PVP'],
+    ['pve', 'PVE'],
+    ['seasonal', 'SZN'],
+  ])('rechecks %s tokens after a paid read and respects immediate revocation', async (mode, prefix) => {
+    if (!harness) throw new Error('Test harness did not start');
+    const requests: OutboundRequest[] = [];
+    const unhandled: string[] = [];
+    const outbound = createOutboundFetchMock(requests, unhandled);
+    let lookups = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestUrl(input) === `${SUPABASE_URL}/rest/v1/rpc/authenticate_api_token`) {
+        lookups++;
+        return jsonResponse({ ...runtimeAuth, game_mode: mode, tier: 'chad', is_active: lookups === 1 });
+      }
+      return outbound(input, init);
+    });
+    const getToken = () => harness!.getWorker().fetch('https://api.tarkovtracker.org/token', {
+      headers: { Authorization: `Bearer ${prefix}_workerd_test`, 'User-Agent': 'RuntimeSmoke/1.0' },
+    });
+    const paid = await getToken();
+    expect(paid.status).toBe(200);
+    expect(paid.headers.get('X-RateLimit-Limit')).toBe('5000');
+    expect(await paid.json()).not.toHaveProperty('tier');
+    const revoked = await getToken();
+    expect(revoked.status).toBe(401);
+    expect(revoked.headers.has('X-RateLimit-Limit')).toBe(false);
+    await expect(revoked.json()).resolves.toMatchObject({ error: 'Token is inactive' });
+    expect(lookups).toBe(2);
+    await vi.waitFor(() => {
+      // Only the valid read is accounted; the revoked token never is.
+      expect(requests.filter(({ url }) => url.endsWith('/rpc/record_api_gateway_accounting'))).toHaveLength(1);
+    });
+    expect(unhandled).toEqual([]);
   }, 30_000);
   it.each([204, 503])(
     'retains delayed lifetime fallback after the response (PATCH %s)',

@@ -23,7 +23,6 @@ import {
   openApiResponse,
   parseJsonObjectBody,
   parseProgressJsonBody,
-  prepareReadRepresentation,
   successResponse,
   tokenFlatResponse,
 } from './responses';
@@ -254,11 +253,12 @@ async function routeTeamProgress(context: RouteContext): Promise<Response | null
   const progress = await handleGetTeamProgress(
     context.env,
     auth.validation.token,
-    auth.validation.token.game_mode
+    auth.validation.token.game_mode,
+    context.request.headers.get('If-None-Match')
   );
   return conditionalReadResponse(
     context.request,
-    await prepareReadRepresentation(progress),
+    progress,
     context.origin,
     context.reqOrigin,
     auth.rlHeaders

@@ -3,6 +3,11 @@
 Summary, flow, files and invariants for the public progress API. Client-facing behavior:
 [api.md](./api.md).
 
+Daily read leasing is disabled by default. Shadow mode makes real single-unit decisions.
+If separately enabled, local reads spend previously persisted reservations; remaining headers
+include the local unspent balance but cannot account for concurrent activity elsewhere. Lost
+reservations can exhaust quotas earlier. Writes never lease. See [rate limiting](rate-limiting.md).
+
 ## Progress API data flow
 
 **Summary.** External clients (TarkovMonitor, RatScanner, tarkov.dev) read and write user progress
@@ -29,8 +34,9 @@ sequenceDiagram
   alt abuse gate denies
     W-->>C: 429 + Retry-After (pre-auth, no X-RateLimit-*)
   end
-  W->>SB: api_tokens lookup (token hash)
-  W->>SB: supporter_entitlements tier (60s cache)
+  W->>SB: authenticate_api_token (SHA-256 hash)
+  SB-->>W: Token fields and effective tier, or null
+  W->>W: Check mode, active flag, expiry and permission
   W->>DO: daily-read:{user_id} (utc-day anchor, automatic expiry)
   alt DO unavailable
     W-->>C: 200 or 304 (fail open, no X-RateLimit-* headers)
@@ -65,18 +71,26 @@ sequenceDiagram
 2. **Pre-auth abuse gate.** A Cloudflare Workers Rate Limiting binding (`API_ABUSE_LIMITER`) keys
    on `CF-Connecting-IP` and shields the `api_tokens` lookup from token-rotation floods. It is
    infrastructure protection, not a customer quota, and fails open on binding errors.
-3. **Token auth.** `src/auth.ts` validates the bearer token against
-   `api_tokens` by hash and checks the permission (`GP`/`TP`/`WP`).
+3. **Token auth.** After checking the prefix, `src/auth.ts` hashes the bearer token and
+   `src/services/api-token.ts` posts only the SHA-256 hex digest as `p_token_hash` to the
+   service-only `authenticate_api_token` RPC. No token lookup is cached. A scalar JSON `null`
+   means no match (401); a match contains the ten selected token fields (no hash) and the
+   effective tier. The Worker checks mode, active flag, expiry and permission (`GP`/`TP`/`WP`)
+   before accounting. The tier is separate from the token and never added to `/token`.
+   Only HTTP 400 or 404 with `PGRST202` in a bounded JSON error body permits the old
+   `api_tokens` lookup. Other failures, including invalid results, return 500 without retry.
    Validation marks the token for lifetime accounting after dispatch, even when later throttled
    or rejected by input validation. Invalid, inactive,
    expired, mode-mismatched, or permission-denied tokens do not count. Calls without a Worker
    execution context await accounting rather than leaving an unowned promise.
    Accounting is best effort: a request terminated before dispatch completes can lose the
    increment, and `waitUntil` does not provide durable or exactly-once delivery.
-4. **Tier + daily quota.** `resolveTier` reads `public.supporter_entitlements` (falling back to
-   `public.supporters` only when that view is missing; cached up to 60s), then at most one
-   `ApiGatewayRateLimiter` Durable Object call (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry)
-   admits or denies the request. An isolate may reuse a confirmed exhausted quota until reset at
+4. **Tier + daily quota.** Quota and usage accounting use the RPC tier directly, including
+   `free`. Only after a successful legacy token check does `resolveTier` read
+   `public.supporter_entitlements` (falling back to `public.supporters` only when that view is
+   missing; cached up to 60s). At most one `ApiGatewayRateLimiter` Durable Object call
+   (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry) admits or denies the request.
+   An isolate may reuse a confirmed exhausted quota until reset at
    the same or a lower limit, without another call. The quota counts admitted requests — downstream Supabase failures
    do not trigger refunds. The daily quota fails open on DO unavailability.
 5. **Data fetch.** `src/handlers/progress.ts` selects the token mode's
@@ -117,8 +131,9 @@ sequenceDiagram
    Gateway task catalogs are frozen and registered with a prepared dependency graph once per catalog
    snapshot. Expiry replaces the catalog and graph together. Each player still gets fresh invalidation
    state. The app's mutable entry point rebuilds its graph so in-place metadata edits remain visible.
-7. **Conditional response.** `conditionalReadResponse` in `src/responses.ts`
-   serializes once, derives a weak `ETag` from the payload, answers `304` on a matching
+7. **Conditional response.** `prepareReadRepresentation` in `src/responses.ts`
+   serializes once and derives a weak `ETag` from the payload. Revalidated reads can skip both
+   steps. `conditionalReadResponse` answers `304` on a matching
    `If-None-Match`, and sets `Cache-Control: private, max-age=15` plus
    `Vary: Accept-Encoding, Authorization, Origin`. Bodies ≥1 KiB are gzipped when the client
    accepts gzip; an explicit `gzip;q=0` is honored as a rejection, `identity;q=0` bypasses the
@@ -155,7 +170,8 @@ sequenceDiagram
 - `@tarkovtracker/progress-contracts/userMetadata` — runtime-independent provider metadata parsing, shared with app
   user hydration through `@tarkovtracker/progress-contracts/userMetadata` in Nuxt and the Worker
 - `src/utils/user-display-name.ts` — cached Auth metadata lookup shared by
-  personal and team API progress
+  personal and legacy team API progress
+- `src/services/read-api-team-progress.ts` — validated team snapshot and missing-RPC detection
 - [rate-limiting.md](./rate-limiting.md), [api.md](./api.md) — ownership map and client-facing docs
 
 ### Player identity
@@ -214,8 +230,9 @@ are retained.
   Team reads omit it for unfinished legacy rows with no evidence and return false for terminal
   and invalid rows. Personal reads use Tracker availability.
 - App user hydration, personal API progress, and team API progress share provider metadata fallback
-  ordering. Both API consumers use the same per-user display-name cache, so either endpoint must
-  resolve the same metadata before populating it. The app and API share one invalidation algorithm:
+  ordering. Personal and legacy team reads share the per-user display-name cache. The team RPC
+  returns fallback names directly, bypassing that cache and Auth lookups even for null names.
+  The app and API share one invalidation algorithm:
   a requirement whose `status` includes `failed`
   never invalidates its task when the prerequisite is failed. Shared utilities must not import
   Nuxt or Worker runtime modules; invalidation logic must not be re-implemented per runtime.
@@ -264,7 +281,17 @@ are retained.
   `read_api_progress` RPC to compare the row revision and edition without returning the progress
   JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
   invalidated validators use the full data from the same RPC and regenerate the payload ETag.
-  Team reads use the existing path without a projection cache.
+- Every `GET /team/progress` calls `read_api_team_progress` with the authenticated user ID and
+  token mode. SQL resolves the active season and returns a single snapshot with a 32-hex revision
+  and unique members in ascending UUID order, including the caller (alone when not on a team).
+  Only HTTP 400/404 with `PGRST202` falls back to legacy membership, season and member reads.
+  Invalid snapshots and other failures never use a previous result or retry through legacy reads.
+- Team reads keep at most 512 validators per isolate for five minutes, keyed by database, caller
+  and mode. They retain only the revision, payload ETag and task, hideout and alias snapshot
+  identities, never member data or response bytes. After validation, a matching `If-None-Match`,
+  fresh SQL revision and unchanged input identities allow a bodyless 304 without transformation
+  or hashing. Otherwise the Worker rebuilds and compares the payload ETag as usual; the SQL
+  revision is never a public validator. Both paths enforce quota and return available quota headers.
 - Read responses are `private` (token-scoped) — no shared/edge caching of authenticated progress.
 - The ETag digest and the gzip decision both derive from the same serialized UTF-8 payload bytes,
   so the validator and the payload can never disagree. The wire body is those bytes uncompressed,
