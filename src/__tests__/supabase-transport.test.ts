@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateToken } from '../auth';
 import { handleUpdateLevel } from '../handlers/progress';
@@ -6,6 +7,7 @@ import { readApiProgress } from '../services/read-api-progress';
 import { resolveTier } from '../services/supporter';
 import { recordUsage } from '../services/usage';
 import type { ApiToken, Env } from '../types';
+import { authResult, tokenRow } from './auth-fixture';
 const env: Env = {
   API_GATEWAY_LIMITER: {} as Env['API_GATEWAY_LIMITER'],
   SUPABASE_URL: 'https://supabase.example',
@@ -27,7 +29,7 @@ afterEach(() => {
 });
 describe('gateway Supabase transport', () => {
   it('uses a credential-bearing request with manual redirects and the configured HTTPS path', async () => {
-    const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json([]));
+    const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json(null));
     vi.stubGlobal('fetch', upstream);
     const result = await validateToken(
       { ...env, SUPABASE_URL: 'https://supabase.example/workspace/?ignored=true#fragment' },
@@ -36,10 +38,16 @@ describe('gateway Supabase transport', () => {
     expect(result).toMatchObject({ status: 401 });
     expect(upstream).toHaveBeenCalledOnce();
     const [url, init] = upstream.mock.calls[0];
-    expect(String(url)).toMatch(/^https:\/\/supabase\.example\/workspace\/rest\/v1\/api_tokens\?/);
-    expect(String(url)).not.toMatch(/ignored|fragment/);
+    expect(String(url)).toBe('https://supabase.example/workspace/rest/v1/rpc/authenticate_api_token');
+    expect(init?.method).toBe('POST');
     expect(init?.redirect).toBe('manual');
-    expect(new Headers(init?.headers).get('apikey')).toBe('test-service');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('apikey')).toBe('test-service');
+    expect(headers.get('Authorization')).toBe('Bearer test-service');
+    expect(headers.get('Content-Type')).toBe('application/json');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      p_token_hash: createHash('sha256').update('PVP_test').digest('hex'),
+    });
   });
   it.each(['http://supabase.example', 'https://example-user:example-password@supabase.example'])(
     'rejects unsafe configuration %s before starting a request',
@@ -68,6 +76,46 @@ describe('gateway Supabase transport', () => {
       ['resolveTier failed, defaulting to free', { reason: 'invalid_url' }],
       ['recordUsage unavailable', { reason: 'network' }],
     ]);
+  });
+  it.each([
+    [400, '{'],
+    [404, 'null'],
+    [404, JSON.stringify({ code: 'PGRST205' })],
+    [404, JSON.stringify({ code: 'PGRST202', detail: 'x'.repeat(1024) })],
+    ...[200, 302, 401, 403, 429, 500, 503].map((status): [number, string] => [
+      status, JSON.stringify({ code: 'PGRST202' }),
+    ]),
+  ] as const)('fails closed without a legacy read on unconfirmed RPC absence (HTTP %i)', async (status, body) => {
+    const upstream = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status }));
+    vi.stubGlobal('fetch', upstream);
+    await expect(validateToken(env, 'PVP_test')).resolves.toEqual({
+      valid: false, error: 'Token validation failed', status: 500,
+    });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+  it.each([
+    [authResult], tokenRow, { ...authResult, tier: 'unknown' }, { ...authResult, tier: ['chad'] },
+    { ...authResult, token_hash: 'unexpected' }, { ...authResult, is_active: 'false' },
+    { ...authResult, permissions: 'GP' }, { ...authResult, expires_at: 'invalid' },
+  ].map((result) => ({ result })))('rejects malformed authentication JSONB (case %#)', async ({ result }) => {
+    const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json(result));
+    vi.stubGlobal('fetch', upstream);
+    await expect(validateToken(env, 'PVP_test', 'GP')).resolves.toMatchObject({ status: 500 });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+  it.each(['network', 'invalid JSON'])('does not log request or payload details on %s', async (failure) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const upstream = vi.fn<typeof fetch>().mockImplementation(async () => {
+      const detail = 'test-service PVP_test private-note';
+      if (failure === 'network') throw new Error(detail);
+      return new Response(detail);
+    });
+    vi.stubGlobal('fetch', upstream);
+    await expect(validateToken(env, 'PVP_test')).resolves.toMatchObject({ status: 500 });
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(error.mock.calls).toEqual([['Token validation error:', {
+      reason: failure === 'network' ? 'network' : 'unexpected_response',
+    }]]);
   });
   it('cancels the unread body of an unsuccessful token lookup', async () => {
     const cancel = vi.fn();

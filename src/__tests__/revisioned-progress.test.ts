@@ -291,29 +291,40 @@ describe('private projection reuse', () => {
     expect(known).toEqual([null, null]);
     expect(projections).toBe(2);
   });
-  it('refreshes member data and never reuses a removed teammate', async () => {
+  it('refreshes legacy team data even if membership changes between reads', async () => {
     vi.mocked(getTaskIdAliases).mockResolvedValue(emptyTaskIdAliases().modes.regular);
     vi.mocked(getTasks).mockResolvedValue([]);
     vi.mocked(getHideoutStations).mockResolvedValue([]);
     let members = ['other', token.user_id];
     let level = 10;
     vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/rpc/read_api_team_progress')) {
+        return Response.json({ code: 'PGRST202' }, { status: 400 });
+      }
       if (url.includes('team_memberships?user_id')) return Response.json([{ team_id: 'team' }]);
       if (url.includes('team_memberships?team_id'))
         return Response.json(members.map((user_id) => ({ user_id })));
-      if (url.includes('user_game_mode_progress'))
-        return Response.json(members.map((user_id) => ({
+      if (url.includes('user_game_mode_progress')) {
+        const ids = url.includes(`user_id=eq.${token.user_id}`) ? [token.user_id] : members;
+        return Response.json(ids.map((user_id) => ({
           user_id, progress_data: { level, displayName: user_id },
         })));
+      }
       if (url.includes('user_progress')) return Response.json([]);
       throw new Error('Unexpected team lookup');
     });
-    const read = async () => (await handleGetTeamProgress(env, token, 'pvp')).data;
+    const read = async () => {
+      const { payload } = await handleGetTeamProgress(env, token, 'pvp');
+      if (!payload) throw new Error('Expected a legacy team payload');
+      return JSON.parse(new TextDecoder().decode(payload)).data;
+    };
     const first = await read();
     expect(first).toHaveLength(2);
     expect(await read()).toEqual(first);
     level = 12;
     members = [token.user_id];
+    expect(await read()).toMatchObject([{ userId: token.user_id, playerLevel: 12 }]);
+    members = ['other'];
     expect(await read()).toMatchObject([{ userId: token.user_id, playerLevel: 12 }]);
   });
 });
