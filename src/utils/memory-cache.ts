@@ -7,7 +7,7 @@ type CacheEntry = {
   expiresAt: number;
 };
 const CLEANUP_INTERVAL_MS = 60_000;
-function createMemoryCache(capacity: number) {
+export function createMemoryCache(capacity: number) {
   const entries = new Map<string, CacheEntry>();
   let lastCleanup = 0;
   function maybeCleanup(now: number): void {

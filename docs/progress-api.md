@@ -140,8 +140,9 @@ sequenceDiagram
    Gateway task catalogs are frozen and registered with a prepared dependency graph once per catalog
    snapshot. Expiry replaces the catalog and graph together. Each player still gets fresh invalidation
    state. The app's mutable entry point rebuilds its graph so in-place metadata edits remain visible.
-7. **Conditional response.** `conditionalReadResponse` in `src/responses.ts`
-   serializes once, derives a weak `ETag` from the payload, answers `304` on a matching
+7. **Conditional response.** `prepareReadRepresentation` in `src/responses.ts`
+   serializes once and derives a weak `ETag` from the payload. Revalidated reads can skip both
+   steps. `conditionalReadResponse` answers `304` on a matching
    `If-None-Match`, and sets `Cache-Control: private, max-age=15` plus
    `Vary: Accept-Encoding, Authorization, Origin`. Bodies ≥1 KiB are gzipped when the client
    accepts gzip; an explicit `gzip;q=0` is honored as a rejection, `identity;q=0` bypasses the
@@ -172,7 +173,8 @@ sequenceDiagram
 - `@tarkovtracker/progress-contracts/userMetadata` — runtime-independent provider metadata parsing, shared with app
   user hydration through `@tarkovtracker/progress-contracts/userMetadata` in Nuxt and the Worker
 - `src/utils/user-display-name.ts` — cached Auth metadata lookup shared by
-  personal and team API progress
+  personal and legacy team API progress
+- `src/services/read-api-team-progress.ts` — validated team snapshot and missing-RPC detection
 - [rate-limiting.md](./rate-limiting.md), [api.md](./api.md) — ownership map and client-facing docs
 
 ### Player identity
@@ -231,8 +233,9 @@ are retained.
   Team reads omit it for unfinished legacy rows with no evidence and return false for terminal
   and invalid rows. Personal reads use Tracker availability.
 - App user hydration, personal API progress, and team API progress share provider metadata fallback
-  ordering. Both API consumers use the same per-user display-name cache, so either endpoint must
-  resolve the same metadata before populating it. The app and API share one invalidation algorithm:
+  ordering. Personal and legacy team reads share the per-user display-name cache. The team RPC
+  returns fallback names directly, bypassing that cache and Auth lookups even for null names.
+  The app and API share one invalidation algorithm:
   a requirement whose `status` includes `failed`
   never invalidates its task when the prerequisite is failed. Shared utilities must not import
   Nuxt or Worker runtime modules; invalidation logic must not be re-implemented per runtime.
@@ -281,7 +284,17 @@ are retained.
   `read_api_progress` RPC to compare the row revision and edition without returning the progress
   JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
   invalidated validators use the full data from the same RPC and regenerate the payload ETag.
-  Team reads use the existing path without a projection cache.
+- Every `GET /team/progress` calls `read_api_team_progress` with the authenticated user ID and
+  token mode. SQL resolves the active season and returns a single snapshot with a 32-hex revision
+  and unique members in ascending UUID order, including the caller (alone when not on a team).
+  Only HTTP 400/404 with `PGRST202` falls back to legacy membership, season and member reads.
+  Invalid snapshots and other failures never use a previous result or retry through legacy reads.
+- Team reads keep at most 512 validators per isolate for five minutes, keyed by database, caller
+  and mode. They retain only the revision, payload ETag and task, hideout and alias snapshot
+  identities, never member data or response bytes. After validation, a matching `If-None-Match`,
+  fresh SQL revision and unchanged input identities allow a bodyless 304 without transformation
+  or hashing. Otherwise the Worker rebuilds and compares the payload ETag as usual; the SQL
+  revision is never a public validator. Both paths enforce quota and return available quota headers.
 - Read responses are `private` (token-scoped) — no shared/edge caching of authenticated progress.
 - The ETag digest and the gzip decision both derive from the same serialized UTF-8 payload bytes,
   so the validator and the payload can never disagree. The wire body is those bytes uncompressed,

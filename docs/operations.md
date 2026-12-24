@@ -137,6 +137,16 @@ The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying T
 mode and payload size, and monitor latency and errors. Set the flag back to `false` to restore
 the previous read path.
 
+## Team progress rollout
+
+**Merge gate:** TarkovTracker migration `20261221210000` and the matching `api_gateway_surface`
+pgTAP assertion must land first. Verify the service-role-only `read_api_team_progress(uuid, text)`
+RPC in the target database before deploying the Worker. Confirm that membership, active season,
+progress, edition and fallback name changes invalidate its revision. Check PvP, PvE and Seasonal
+team and solo reads, including a conditional poll after a member leaves. Only a missing signature
+(HTTP 400/404 with `PGRST202`) enables the legacy path during schema propagation; this is not a
+substitute for the migration. `PROGRESS_READ_REVISION_ENABLED` controls personal reads only.
+
 ## Task identity rollout (#1302)
 
 The production Worker configuration sets `TASK_ID_ALIASES_ENABLED` to `true`. A deployment

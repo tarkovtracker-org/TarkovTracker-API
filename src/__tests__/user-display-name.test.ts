@@ -77,6 +77,9 @@ describe('optional display-name lookup', () => {
               })
             );
           }
+          if (url.endsWith('/rpc/read_api_team_progress')) {
+            return Response.json({ code: 'PGRST202' }, { status: 404 });
+          }
           if (url.includes('/team_memberships')) {
             return jsonResponse(
               url.includes('team_id=eq.') ? [{ user_id: token.user_id }] : [{ team_id: 'team-1' }]
@@ -103,9 +106,8 @@ describe('optional display-name lookup', () => {
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       const response = await result;
-      const body = 'payload' in response
-        ? (JSON.parse(new TextDecoder().decode(response.payload)) as { data: unknown })
-        : response;
+      if (!response.payload) throw new Error('Expected an unconditional progress payload');
+      const body = JSON.parse(new TextDecoder().decode(response.payload)) as { data: unknown };
       const data = Array.isArray(body.data) ? body.data[0] : body.data;
       expect(data).toMatchObject({
         displayName: 'lookup',
