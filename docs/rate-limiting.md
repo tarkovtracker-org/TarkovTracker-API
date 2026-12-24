@@ -13,8 +13,9 @@ flowchart LR
   AUTH --> DAILY[DO daily quota<br/>utc-day window]
   DAILY --> HANDLER[Progress / team handlers]
   HANDLER --> DB[(Supabase)]
-  W --> USAGE[record_api_usage RPC<br/>api_usage_daily]
-  W --> ACTIVITY[record_api_request_activity RPC<br/>api_request_activity]
+  W --> ACCOUNTING[record_api_gateway_accounting RPC]
+  ACCOUNTING --> USAGE[api_usage_daily]
+  ACCOUNTING --> ACTIVITY[api_request_activity]
 ```
 
 ## Controls
@@ -39,8 +40,9 @@ flowchart LR
   limit (1,000-entry LRU). A higher resolved limit goes back to the DO. Cached 429s still record
   usage and activity and recompute Retry-After. They avoid DO requests and cold reads, not counter
   writes. An existing denial remains effective even if the DO subsequently becomes unavailable.
-- **Usage accounting.** `record_api_usage` writes `public.api_usage_daily` off the response path.
-  It is observability, not a limiter.
+- **Usage accounting.** After dispatch, `record_api_gateway_accounting` combines lifetime usage,
+  `record_api_usage` and activity in one transaction. A failure rolls back all three, not the DO
+  admission. Only a confirmed missing signature permits legacy calls. This is not a limiter.
 - **Account history.** `record_api_request_activity` writes the final HTTP status and quota
   decision off the response path.
 - **Shared namespace.** TarkovTracker Pages binds the same DO class through

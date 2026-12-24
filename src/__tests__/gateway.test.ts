@@ -52,7 +52,7 @@ const jsonResponse = (payload: unknown, status = 200) =>
 function mockAccountRequest(url: string, method = 'GET'): Response {
   const { origin, pathname } = new URL(url);
   if (origin === BASE_ENV.SUPABASE_URL) {
-    if (method === 'POST' && pathname === '/rest/v1/rpc/record_api_usage') {
+    if (method === 'POST' && pathname === '/rest/v1/rpc/record_api_gateway_accounting') {
       return jsonResponse({ ok: true });
     }
     if (method === 'POST' && pathname === '/rest/v1/rpc/record_api_request_activity') {

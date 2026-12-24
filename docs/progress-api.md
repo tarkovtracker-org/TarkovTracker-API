@@ -79,21 +79,12 @@ sequenceDiagram
    before accounting. The tier is separate from the token and never added to `/token`.
    Only HTTP 400 or 404 with `PGRST202` in a bounded JSON error body permits the old
    `api_tokens` lookup. Other failures, including invalid results, return 500 without retry.
-   After successful validation, the request's `ExecutionContext.waitUntil` retains the entire
-   lifetime-accounting operation, including any permitted fallback, without blocking the response.
-   This attempts one atomic `increment_token_usage` RPC before daily-quota enforcement, so valid
-   tokens count even when later throttled or rejected by input validation. Invalid, inactive,
+   Validation marks the token for lifetime accounting after dispatch, even when later throttled
+   or rejected by input validation. Invalid, inactive,
    expired, mode-mismatched, or permission-denied tokens do not count. Calls without a Worker
    execution context await accounting rather than leaving an unowned promise.
-   Each accounting request has a three-second timeout covering headers and body handling; only
-   a bounded error body (at most 1 KiB) is parsed. HTTP 404 with PostgREST code `PGRST202` confirms
-   a missing RPC and permits one timestamp-only PATCH. That fallback does not recover the lost
-   `usage_count` increment. Network errors, timeouts, authorization errors, other HTTP failures,
-   and malformed/oversized missing-RPC responses never trigger an increment retry or fallback:
-   the original increment may already have committed. Failures and timestamp-only outcomes emit
-   `token_usage_outcome` with a fixed operation/outcome and optional HTTP status, without tokens,
-   keys, user payloads, response bodies, or exception messages. Accounting stays best effort:
-   `waitUntil` is bounded by the runtime and does not provide durable or exactly-once delivery.
+   Accounting is best effort: a request terminated before dispatch completes can lose the
+   increment, and `waitUntil` does not provide durable or exactly-once delivery.
 4. **Tier + daily quota.** Quota and usage accounting use the RPC tier directly, including
    `free`. Only after a successful legacy token check does `resolveTier` read
    `public.supporter_entitlements` (falling back to `public.supporters` only when that view is
@@ -147,8 +138,14 @@ sequenceDiagram
    `Vary: Accept-Encoding, Authorization, Origin`. Bodies ≥1 KiB are gzipped when the client
    accepts gzip; an explicit `gzip;q=0` is honored as a rejection, `identity;q=0` bypasses the
    size threshold, and a client that refuses every available coding gets `406`.
-8. **Usage accounting.** `src/services/usage.ts` records the read/write (and
-   throttle flag) in `public.api_usage_daily` via `record_api_usage`, off the response path.
+8. **Usage accounting.** One `waitUntil` retains `record_api_gateway_accounting` after dispatch.
+   Lifetime usage, daily counters and final-status activity commit or roll back together. If no
+   quota decision was reached, only lifetime usage is sent. This does not change DO enforcement.
+   Only HTTP 400/404 with bounded PostgREST code `PGRST202` permits legacy accounting calls.
+   Each request has a three-second deadline. Never replay ambiguous writes. Legacy `record_api_usage`
+   retains its six-argument fallback; a missing legacy `increment_token_usage` (404/PGRST202)
+   permits only a timestamp PATCH, not recovery of the increment. Check `gateway_accounting_failed`,
+   `gateway_accounting_unavailable` and legacy `token_usage_outcome` for failures.
 
 ### Files
 

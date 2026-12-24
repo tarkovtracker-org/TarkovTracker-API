@@ -73,7 +73,8 @@ const createOutboundFetchMock = (
     if (url.pathname === '/project/rest/v1/rpc/record_api_usage') {
       return jsonResponse({ ok: true });
     }
-    if (url.pathname === '/project/rest/v1/rpc/record_api_request_activity') {
+    if (url.pathname === '/project/rest/v1/rpc/record_api_gateway_accounting' ||
+        url.pathname === '/project/rest/v1/rpc/record_api_request_activity') {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === '/project/rest/v1/rpc/get_progress_task_id_aliases')
@@ -183,7 +184,8 @@ describe('api-gateway workerd smoke', () => {
     await expect(revoked.json()).resolves.toMatchObject({ error: 'Token is inactive' });
     expect(lookups).toBe(2);
     await vi.waitFor(() => {
-      expect(requests.filter(({ url }) => url.endsWith('/rpc/increment_token_usage'))).toHaveLength(1);
+      // Only the valid read is accounted; the revoked token never is.
+      expect(requests.filter(({ url }) => url.endsWith('/rpc/record_api_gateway_accounting'))).toHaveLength(1);
     });
     expect(unhandled).toEqual([]);
   }, 30_000);
@@ -208,6 +210,9 @@ describe('api-gateway workerd smoke', () => {
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = requestUrl(input);
           const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+          if (url.endsWith('/rpc/record_api_gateway_accounting')) {
+            return Response.json({ code: 'PGRST202' }, { status: 404 });
+          }
           if (url.endsWith('/rpc/increment_token_usage')) {
             await incrementGate;
             return new Response(JSON.stringify({ code: 'PGRST202' }), {
@@ -393,7 +398,7 @@ describe('api-gateway workerd smoke', () => {
     const outbound = createOutboundFetchMock([], unhandledUrls);
     const activity: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (requestUrl(input).endsWith('/rpc/record_api_request_activity')) {
+      if (requestUrl(input).endsWith('/rpc/record_api_gateway_accounting')) {
         const body =
           input instanceof Request
             ? await input.clone().text()
@@ -445,7 +450,7 @@ describe('api-gateway workerd smoke', () => {
     let revision = 'first';
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(input);
-      if (url.endsWith('/rpc/read_api_progress') || url.endsWith('/rpc/record_api_request_activity')) {
+      if (url.endsWith('/rpc/read_api_progress') || url.endsWith('/rpc/record_api_gateway_accounting')) {
         const body = input instanceof Request
           ? await input.clone().text()
           : await new Response(init?.body).text();
@@ -490,7 +495,7 @@ describe('api-gateway workerd smoke', () => {
       expect.objectContaining({ p_known_revision: 'first', p_known_game_edition: 1 }),
     ]);
     await vi.waitFor(() => expect(activity).toContainEqual(expect.objectContaining({
-      p_endpoint: 'GET /progress', p_status: 304, p_outcome: 'counted',
+      p_endpoint: 'GET /progress', p_status: 304, p_outcome: 'counted', p_reads: 1, p_writes: 0, p_throttled: 0,
     })));
     level = 8;
     revision = 'second';

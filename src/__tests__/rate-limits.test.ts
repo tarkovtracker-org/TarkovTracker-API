@@ -77,6 +77,10 @@ const makeFetchMock = ({
     if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) {
       return jsonResponse({ ...authResult, user_id: userId, permissions: ['GP', 'WP'], tier });
     }
+    // Keep the legacy accounting assertions exercising a staggered deployment.
+    if (url.endsWith('/rpc/record_api_gateway_accounting')) {
+      return Response.json({ code: 'PGRST202' }, { status: 404 });
+    }
     if (url.includes('/rest/v1/rpc/record_api_usage')) {
       rpcCalls?.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
       return jsonResponse({ ok: true });
@@ -671,7 +675,6 @@ describe('daily quota and abuse gate', () => {
     const fetchMock = makeFetchMock({ userId });
     fetchMock.mockResolvedValueOnce(jsonResponse({ code: 'PGRST202' }, status))
       .mockResolvedValueOnce(jsonResponse([{ ...tokenRow, user_id: userId }]))
-      .mockResolvedValueOnce(jsonResponse({ ok: true })) // Lifetime accounting.
       .mockResolvedValueOnce(jsonResponse([{ tier: 'timmy', status: 'active' }]));
     vi.stubGlobal('fetch', fetchMock);
     const res = await worker.fetch(
@@ -680,7 +683,7 @@ describe('daily quota and abuse gate', () => {
     );
     expect(res.status).toBe(200);
     expect(res.headers.get('X-RateLimit-Limit')).toBe(String(TIER_LIMITS.timmy.readsPerDay));
-    const [auth, lookup, increment, entitlement] = fetchMock.mock.calls;
+    const [auth, lookup, entitlement, ...afterDispatch] = fetchMock.mock.calls;
     expect(String(auth[0])).toMatch(/\/rpc\/authenticate_api_token$/);
     const hash = JSON.parse(String(auth[1]?.body)).p_token_hash;
     const legacyUrl = new URL(String(lookup[0]));
@@ -690,8 +693,10 @@ describe('daily quota and abuse gate', () => {
     expect(query.get('token_hash')).toBe(`eq.${hash}`);
     expect(query.get('select')?.split(',').sort()).toEqual(Object.keys(tokenRow).sort());
     expect(query.get('limit')).toBe('1');
-    expect(String(increment[0])).toMatch(/\/rpc\/increment_token_usage$/);
     expect(String(entitlement[0])).toContain(`/supporter_entitlements?user_id=eq.${userId}&`);
+    // Lifetime accounting moves after dispatch, so it never precedes the tier read.
+    expect(afterDispatch.map(([url]) => String(url).split('/').pop()))
+      .toContain('record_api_gateway_accounting');
     // RPC recovery must supersede the cached legacy entitlement immediately.
     const recovered = await worker.fetch(
       buildRequest('/token', { headers: { Authorization: 'Bearer PVP_abc123' } }),
