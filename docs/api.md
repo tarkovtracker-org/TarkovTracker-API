@@ -108,9 +108,10 @@ requests admitted for processing:
 | Timmy     |     3,000 |        400 |
 | Chad      |     5,000 |        600 |
 
-The tier comes from the account's supporter entitlement (cached up to 60 seconds). Active
-subscriptions, and past-due subscriptions within their recorded grace period, keep paid limits;
-expired ones return to Free.
+The gateway checks the account's supporter entitlement with each token lookup. Active
+subscriptions and past-due subscriptions within their recorded grace period keep paid limits;
+expired ones return to Free. Only the legacy compatibility path caches the tier for up to
+60 seconds. Token validation is never cached.
 
 A pre-authentication, IP-keyed abuse gate shields token validation from floods. It is
 infrastructure protection, not a customer quota, and is not advertised as a per-IP entitlement.
