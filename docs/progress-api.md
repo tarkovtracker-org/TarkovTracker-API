@@ -3,6 +3,11 @@
 Summary, flow, files and invariants for the public progress API. Client-facing behavior:
 [api.md](./api.md).
 
+Daily read leasing is disabled by default. Shadow mode makes real single-unit decisions.
+If separately enabled, local reads spend previously persisted reservations; remaining headers
+include the local unspent balance but cannot account for concurrent activity elsewhere. Lost
+reservations can exhaust quotas earlier. Writes never lease. See [rate limiting](rate-limiting.md).
+
 ## Progress API data flow
 
 **Summary.** External clients (TarkovMonitor, RatScanner, tarkov.dev) read and write user progress

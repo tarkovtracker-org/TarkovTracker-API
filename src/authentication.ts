@@ -1,6 +1,7 @@
 import { validateToken } from './auth';
 import { ABUSE_GATE_PERIOD_SEC, DAILY_WINDOW_SEC, TIER_LIMITS, upgradeMessage } from './limits';
 import { rateLimit } from './rateLimiter';
+import { clearReadLeases, readQuota } from './readLeases';
 import { errorResponse, rateLimitHeaders, retryAfterSeconds } from './responses';
 import { resolveTier } from './services/supporter';
 import { recordUsage } from './services/usage';
@@ -186,6 +187,7 @@ const MAX_DENIALS = 1000;
 const denials = new Map<string, { limit: number; resetAt: number }>();
 export function clearDailyDenials(): void {
   denials.clear();
+  clearReadLeases();
 }
 export async function dailyQuota(
   env: Env,
@@ -194,13 +196,18 @@ export async function dailyQuota(
   limit: number
 ): Promise<RateLimitResult> {
   const key = `daily-${kind}:${userId}`;
+  // Other isolates can restore capacity when they return unspent units.
+  if (kind === 'read' && env.DAILY_READ_LEASE_MODE === 'enforce') return readQuota(env, key, limit);
   const cached = denials.get(key);
   if (cached && limit <= cached.limit && Date.now() < cached.resetAt) {
     denials.delete(key);
     denials.set(key, cached);
     return { allowed: false, message: 'Rate limit exceeded', limit, remaining: 0, resetAt: cached.resetAt };
   }
-  const result = await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
+  const result =
+    kind === 'read'
+      ? await readQuota(env, key, limit)
+      : await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
   if (!result.allowed && result.remaining === 0 && result.resetAt && result.resetAt > Date.now()) {
     denials.delete(key);
     denials.set(key, { limit, resetAt: result.resetAt });
