@@ -41,6 +41,10 @@
     }
   },
   "functions": {
+    "authenticate_api_token": {
+      "args": [["p_token_hash", "text"]],
+      "returns": "jsonb"
+    },
     "get_progress_task_id_aliases": {
       "args": [],
       "returns": "jsonb"

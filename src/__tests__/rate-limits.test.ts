@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker, { ApiGatewayRateLimiter, type RateLimitState } from '../index';
 import { rateLimit } from '../rateLimiter';
 import { clearDailyDenials, dailyQuota } from '../authentication';
-import { isKnownTier, TIER_LIMITS, UPGRADE_URL } from '../limits';
-import { deleteMemoryCache } from '../utils/memory-cache';
+import { isKnownTier, TIER_LIMITS, UPGRADE_URL, type ApiTier } from '../limits';
+import { authResult, tokenRow } from './auth-fixture';
 import type { Env } from '../types';
 const DAY_MS = 86400000;
 const makeState = () => {
@@ -60,13 +60,13 @@ const jsonResponse = (payload: unknown, status = 200) =>
   });
 const makeFetchMock = ({
   userId,
-  supporter,
+  tier = 'free',
   rpcCalls,
   activityCalls,
   activityStatus = 204,
 }: {
   userId: string;
-  supporter?: { tier: string; status: string; expires_at?: string | null };
+  tier?: ApiTier;
   rpcCalls?: Array<Record<string, unknown>>;
   activityCalls?: Array<Record<string, unknown>>;
   activityStatus?: number;
@@ -74,23 +74,8 @@ const makeFetchMock = ({
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.includes('/rest/v1/api_tokens')) {
-      return jsonResponse([
-        {
-          token_id: 'token-1',
-          user_id: userId,
-          token_hash: 'hash',
-          permissions: ['GP', 'WP'],
-          game_mode: 'pvp',
-          note: 'test',
-          is_active: true,
-          usage_count: 0,
-          expires_at: null,
-        },
-      ]);
-    }
-    if (url.includes('/rest/v1/supporter_entitlements')) {
-      return jsonResponse(supporter ? [supporter] : []);
+    if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) {
+      return jsonResponse({ ...authResult, user_id: userId, permissions: ['GP', 'WP'], tier });
     }
     if (url.includes('/rest/v1/rpc/record_api_usage')) {
       rpcCalls?.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
@@ -133,6 +118,126 @@ const buildRequest = (path: string, init?: RequestInit) => {
   return new Request(`https://api.tarkovtracker.org${path}`, { ...init, headers });
 };
 const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+describe('adaptive daily reads', () => {
+  beforeEach(() => {
+    clearDailyDenials();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-05T12:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearDailyDenials();
+  });
+  const config = { anchor: 'utc-day', limit: 12, windowSec: 86400 };
+  it.each([0, -1, 1.2, 11, '2', null])('rejects invalid cost %j', async (cost) => {
+    const limiter = new ApiGatewayRateLimiter(makeState(), {} as Env);
+    expect((await limiter.fetch(limiterRequest({ ...config, cost }))).status).toBe(400);
+  });
+  it('persists partial grants, ignores stale credits, and reconciles only unused units', async () => {
+    const state = makeState();
+    const consume = async (extra: Record<string, unknown>) => {
+      const limiter = new ApiGatewayRateLimiter(state, {} as Env);
+      return (await limiter.fetch(limiterRequest({ ...config, ...extra }))).json();
+    };
+    const reset = Date.parse('2026-07-06T00:00:00Z');
+    expect(await consume({ cost: 10 })).toMatchObject({ granted: 10, remaining: 2 });
+    expect(await consume({ cost: 10, returnUnused: 4, returnResetAt: reset - 1 })).toMatchObject({
+      granted: 2,
+      remaining: 0,
+    });
+    expect(await consume({ cost: 1 })).toMatchObject({ granted: 0, allowed: false });
+    expect(await consume({ cost: 1, returnUnused: 4, returnResetAt: reset })).toMatchObject({
+      granted: 1,
+      remaining: 3,
+    });
+    vi.setSystemTime(reset);
+    expect(await consume({ cost: 2 })).toMatchObject({ granted: 2, remaining: 10 });
+  });
+  function setup(mode: 'shadow' | 'enforce') {
+    const limiter = new ApiGatewayRateLimiter(makeState(), {} as Env);
+    const calls: Record<string, unknown>[] = [];
+    const env = {
+      DAILY_READ_LEASE_MODE: mode,
+      API_GATEWAY_LIMITER: {
+        idFromName: (key: string) => key,
+        get: () => ({
+          fetch: (url: string, init: RequestInit) => {
+            calls.push(JSON.parse(String(init.body)));
+            return limiter.fetch(new Request(url, init));
+          },
+        }),
+      },
+    } as unknown as Env;
+    return { calls, read: (limit = 1000) => dailyQuota(env, 'test', 'read', limit), env };
+  }
+  it('keeps renewals single-unit inside the UTC reset skew window', async () => {
+    const { read, calls } = setup('enforce');
+    const midnight = Date.parse('2026-07-06T00:00:00Z');
+    vi.setSystemTime(midnight - 6000);
+    await read();
+    vi.setSystemTime(midnight - 5000);
+    await read();
+    await read();
+    expect(calls.map((call) => call.cost)).toEqual([1, 1, 1]);
+    vi.setSystemTime(midnight);
+    await read();
+    await read();
+    expect(calls.map((call) => call.cost)).toEqual([1, 1, 1, 1, 10]);
+  });
+  it('simulates hits without changing decisions, payloads or write cost', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { read, calls, env } = setup('shadow');
+    for (const remaining of [999, 998, 997]) expect((await read()).remaining).toBe(remaining);
+    await dailyQuota(env, 'test', 'write', 100);
+    expect(calls).toHaveLength(4);
+    expect(calls.every((call) => call.cost === undefined && call.returnUnused === undefined)).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      'daily_read_lease_shadow',
+      expect.objectContaining({ would_serve_from_lease: true })
+    );
+  });
+  it('serves locally with smooth headers, returns on expiry and tier change, never across midnight', async () => {
+    const { read, calls } = setup('enforce');
+    for (const remaining of [999, 998, 997]) expect((await read()).remaining).toBe(remaining);
+    expect(calls.map((c) => c.cost)).toEqual([1, 10]);
+    vi.advanceTimersByTime(60_000);
+    expect((await read()).remaining).toBe(996);
+    expect(calls[2]).toMatchObject({ cost: 1, returnUnused: 8 });
+    await read();
+    expect((await read(2000)).remaining).toBe(1994);
+    expect(calls[4]).toMatchObject({ cost: 1, returnUnused: 9 });
+    await read(2000);
+    vi.setSystemTime(Date.parse('2026-07-06T00:00:00Z'));
+    expect((await read(2000)).remaining).toBe(1999);
+    expect(calls.at(-1)).not.toHaveProperty('returnUnused');
+  });
+  it('rechecks exhausted enforced reads after another isolate restores capacity', async () => {
+    const calls: LimiterCall[] = [];
+    const env = {
+      DAILY_READ_LEASE_MODE: 'enforce',
+      API_GATEWAY_LIMITER: makeCapturingLimiter(calls, () => ({
+        allowed: calls.length > 2,
+        remaining: calls.length > 2 ? 3 : 0,
+        resetAt: Date.parse('2026-07-06T00:00:00Z'),
+      })),
+    } as Env;
+    const read = () => dailyQuota(env, 'test', 'read', 1000);
+    expect((await read()).allowed).toBe(false);
+    expect((await read()).allowed).toBe(false);
+    expect((await read()).remaining).toBe(3);
+    expect(calls).toHaveLength(3);
+  });
+  it('stays at one near exhaustion and adapts to polling intervals', async () => {
+    const { read, calls } = setup('enforce');
+    await read(51);
+    await read(51);
+    await read();
+    vi.advanceTimersByTime(15_000);
+    await read();
+    expect(calls.map((c) => c.cost)).toEqual([1, 1, 1, 4]);
+  });
+});
 describe('ApiGatewayRateLimiter durable object', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -418,9 +523,6 @@ describe('ApiGatewayRateLimiter durable object', () => {
 describe('daily quota and abuse gate', () => {
   beforeEach(() => {
     clearDailyDenials();
-    deleteMemoryCache('tier:user-free');
-    deleteMemoryCache('tier:user-scav');
-    deleteMemoryCache('tier:user-chad');
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -564,7 +666,40 @@ describe('daily quota and abuse gate', () => {
     });
     expect(calls[0].body).not.toHaveProperty('retain');
   });
-  it('applies paid-tier limits from the entitlement view', async () => {
+  it.each([400, 404])('uses legacy token and tier reads only for HTTP %s PGRST202', async (status) => {
+    const userId = `legacy-${status}`;
+    const fetchMock = makeFetchMock({ userId });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: 'PGRST202' }, status))
+      .mockResolvedValueOnce(jsonResponse([{ ...tokenRow, user_id: userId }]))
+      .mockResolvedValueOnce(jsonResponse({ ok: true })) // Lifetime accounting.
+      .mockResolvedValueOnce(jsonResponse([{ tier: 'timmy', status: 'active' }]));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await worker.fetch(
+      buildRequest('/token', { headers: { Authorization: 'Bearer PVP_abc123' } }),
+      quotaEnvironment(true, Date.now() + 1000)
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-RateLimit-Limit')).toBe(String(TIER_LIMITS.timmy.readsPerDay));
+    const [auth, lookup, increment, entitlement] = fetchMock.mock.calls;
+    expect(String(auth[0])).toMatch(/\/rpc\/authenticate_api_token$/);
+    const hash = JSON.parse(String(auth[1]?.body)).p_token_hash;
+    const legacyUrl = new URL(String(lookup[0]));
+    expect(legacyUrl.pathname).toBe('/rest/v1/api_tokens');
+    expect(lookup[1]?.method ?? 'GET').toBe('GET');
+    const query = legacyUrl.searchParams;
+    expect(query.get('token_hash')).toBe(`eq.${hash}`);
+    expect(query.get('select')?.split(',').sort()).toEqual(Object.keys(tokenRow).sort());
+    expect(query.get('limit')).toBe('1');
+    expect(String(increment[0])).toMatch(/\/rpc\/increment_token_usage$/);
+    expect(String(entitlement[0])).toContain(`/supporter_entitlements?user_id=eq.${userId}&`);
+    // RPC recovery must supersede the cached legacy entitlement immediately.
+    const recovered = await worker.fetch(
+      buildRequest('/token', { headers: { Authorization: 'Bearer PVP_abc123' } }),
+      quotaEnvironment(true, Date.now() + 1000)
+    );
+    expect(recovered.headers.get('X-RateLimit-Limit')).toBe(String(TIER_LIMITS.free.readsPerDay));
+  });
+  it('uses the RPC tier for both quota and usage without a separate entitlement read', async () => {
     const calls: LimiterCall[] = [];
     const env: Env = {
       API_GATEWAY_LIMITER: makeCapturingLimiter(calls, () => ({
@@ -577,13 +712,9 @@ describe('daily quota and abuse gate', () => {
       SUPABASE_SERVICE_ROLE_KEY: 'service',
       ALLOWED_ORIGIN: '*',
     };
-    vi.stubGlobal(
-      'fetch',
-      makeFetchMock({
-        userId: 'user-chad',
-        supporter: { tier: 'chad', status: 'active', expires_at: null },
-      })
-    );
+    const rpcCalls: Record<string, unknown>[] = [];
+    const fetchMock = makeFetchMock({ userId: 'user-chad', tier: 'chad', rpcCalls });
+    vi.stubGlobal('fetch', fetchMock);
     const res = await worker.fetch(
       buildRequest('/token', { method: 'GET', headers: { Authorization: 'Bearer PVP_abc123' } }),
       env
@@ -591,6 +722,8 @@ describe('daily quota and abuse gate', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('X-RateLimit-Limit')).toBe(String(TIER_LIMITS.chad.readsPerDay));
     expect(calls[0].body).toMatchObject({ limit: TIER_LIMITS.chad.readsPerDay });
+    expect(rpcCalls).toMatchObject([{ p_tier: 'chad' }]);
+    expect(fetchMock.mock.calls.every(([url]) => String(url).includes('/rest/v1/rpc/'))).toBe(true);
   });
   it.each([
     { allowed: true, status: 400, outcome: 'counted', userAgent: 'ExampleSync/1.0 (+https://example.com/private)', client: 'examplesync', activityStatus: 204 },
@@ -655,7 +788,6 @@ describe('daily quota and abuse gate', () => {
     vi.stubGlobal('fetch', makeFetchMock({ userId, rpcCalls }));
     const first = await request();
     expect(first.status).toBe(429);
-    vi.stubGlobal('fetch', makeFetchMock({ userId, rpcCalls, supporter: { tier: 'chad', status: 'active' } }));
     clock.mockReturnValue(midnight - 90_000);
     const cached = await request();
     expect(cached.status).toBe(429);
@@ -665,7 +797,8 @@ describe('daily quota and abuse gate', () => {
     await flushAsync();
     expect(rpcCalls.map((call) => call.p_throttled)).toEqual([1, 1]);
     expect(calls).toHaveLength(1);
-    clock.mockReturnValue(midnight - 59_000);
+    // No tier cache on RPC success: an upgrade takes effect on the very next request.
+    vi.stubGlobal('fetch', makeFetchMock({ userId, rpcCalls, tier: 'chad' }));
     expect((await request()).status).toBe(200);
     expect(calls).toHaveLength(2);
   });

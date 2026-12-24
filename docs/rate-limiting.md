@@ -9,9 +9,8 @@ Supabase Auth limits belong to TarkovTracker
 flowchart LR
   C[External client + API token] --> W[api-gateway Worker]
   W --> ABUSE[IP abuse gate<br/>Cloudflare Rate Limiting binding]
-  ABUSE --> AUTH[Validate token hash]
-  AUTH --> TIER[Resolve supporter tier]
-  TIER --> DAILY[DO daily quota<br/>utc-day window]
+  ABUSE --> AUTH[Validate token and resolve tier<br/>authenticate_api_token RPC]
+  AUTH --> DAILY[DO daily quota<br/>utc-day window]
   DAILY --> HANDLER[Progress / team handlers]
   HANDLER --> DB[(Supabase)]
   W --> USAGE[record_api_usage RPC<br/>api_usage_daily]
@@ -24,12 +23,16 @@ flowchart LR
   60 seconds) keyed `api:<CF-Connecting-IP>`, before token lookup. Per-location and eventually
   consistent; it shields `api_tokens` and Supabase from floods. `period` must equal
   `ABUSE_GATE_PERIOD_SEC` in `src/limits.ts`.
+- **Tier.** The service-only `authenticate_api_token` lookup returns the effective tier on
+  every request. Neither the token nor this tier is cached, even for cached denials. Only the
+  [missing-RPC fallback](./progress-api.md#flow) uses the separate 60-second tier cache.
 - **Daily quota.** At most one `ApiGatewayRateLimiter` Durable Object call per request (none when
   the abuse gate or token checks reject it first), keyed
   `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, automatic expiry. Limits are
   `TIER_LIMITS` in `src/limits.ts`. A unit is consumed when an authenticated request is admitted;
-  downstream failures are not refunded. There is no burst bucket, IP backstop or refund
-  reconciliation; reintroducing any of them is a regression.
+  downstream failures are not refunded. There is no burst bucket, IP backstop or refund of
+  admitted requests; reintroducing any of them is a regression. The disabled lease experiment
+  below may return only reserved units that were never spent.
   The gateway accepts UTC-midnight reset timestamps up to five seconds outside its local window
   to allow for transit time and clock differences. After tier resolution, an isolate can reuse a
   zero-remaining denial for the same user and operation until reset, only at an equal or lower
@@ -43,6 +46,31 @@ flowchart LR
 - **Shared namespace.** TarkovTracker Pages binds the same DO class through
   `script_name = "api-gateway"` for its own ephemeral limiter keys. Its protocol is pinned by
   `src/__tests__/pages-limiter-contract.test.ts`.
+
+## Daily read lease experiment (disabled)
+
+`DAILY_READ_LEASE_MODE` defaults to `off`. Owner approval is required even for `shadow`.
+Shadow sends ordinary one-unit calls and records bounded `daily_read_lease_shadow` fields:
+`would_serve_from_lease`, `would_return_on_renewal`, `would_lose_on_eviction_estimate`,
+`observed_gap_ms` (bucket), `lease_size` (zero for local hits). No account identifiers.
+Compare simulated hits, returns, and stranded reservations across traffic periods before
+separately approving `enforce`. Shadow adds logging and does not save DO writes.
+
+Enforcement reserves reads durably in the existing DO. A first call, changed limit, gap of at
+least 60 seconds or <=50 remaining requests one. Otherwise request the smallest of 10,
+whole observed gaps in 60 seconds (100 ms floor), and a tenth of remaining, minimum one.
+Renewals in the final five seconds before UTC midnight request one unit to tolerate clock skew.
+Only cache grants for the current UTC day outside that reset margin.
+`cost` is optional (1–10); explicit costs get a `granted` count, possibly partial. Legacy
+callers keep their wire shape. Same-reset `returnUnused` and `returnResetAt` reconcile only
+unspent units at renewal, never admitted requests. No retry after ambiguous failures.
+Enforced reads bypass denial caching because another isolate can return unused capacity.
+Concurrent renewals fall back to a single charge. Only trusted internal callers may send credits.
+
+The 1,000-entry isolate LRU expires leases at 60 seconds or UTC reset. Eviction, isolate loss,
+concurrent locations and ambiguous failures can strand reservations and cause premature 429s.
+The eviction estimate cannot see isolate shutdown; there is no fixed per-user waste bound.
+Return to `off` to stop new reservations; prior charges can persist until midnight.
 
 ## Fail behavior
 
