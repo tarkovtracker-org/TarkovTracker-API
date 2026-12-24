@@ -450,16 +450,16 @@ describe('api-gateway workerd smoke', () => {
     let revision = 'first';
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(input);
-      if (url.endsWith('/rpc/read_api_progress') || url.endsWith('/rpc/record_api_gateway_accounting')) {
+      if (url.endsWith('/rpc/read_api_progress_v2') || url.endsWith('/rpc/record_api_gateway_accounting')) {
         const body = input instanceof Request
           ? await input.clone().text()
           : await new Response(init?.body).text();
         const args = JSON.parse(body) as Record<string, unknown>;
-        if (url.endsWith('/rpc/read_api_progress')) {
+        if (url.endsWith('/rpc/read_api_progress_v2')) {
           readArgs.push(args);
           const unchanged = args.p_known_revision === revision && args.p_known_game_edition === edition;
           return jsonResponse({
-            revision, game_edition: edition, unchanged,
+            revision, game_edition: edition, unchanged, tasks_require_trader_levels: true,
             progress_data: unchanged ? null : { level, displayName: 'Runtime Smoke' },
           });
         }
