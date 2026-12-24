@@ -3,7 +3,8 @@ import { extractBearerToken } from './auth';
 import { authenticateAndRateLimit } from './authentication';
 import type { AuthenticationContext, QuotaDecision } from './authentication';
 import { recordProgressCpuAttribution } from './services/progress-cpu-attribution';
-import { recordRequestActivity, type ActivityEndpoint } from './services/request-activity';
+import type { ActivityEndpoint } from './services/request-activity';
+import { recordAccounting } from './services/accounting';
 import {
   handleGetProgress,
   handleRevisionedGetProgress,
@@ -23,7 +24,6 @@ import {
   openApiResponse,
   parseJsonObjectBody,
   parseProgressJsonBody,
-  prepareReadRepresentation,
   successResponse,
   tokenFlatResponse,
 } from './responses';
@@ -44,9 +44,8 @@ function isConfiguredApiHost(hostname: string, configuredHost?: string): boolean
 type RouteContext = {
   apiPath: string;
   rlHeaders?: Record<string, string>;
-  ctx?: ExecutionContext;
+  validated?: { userId: string; tokenId: string };
   env: Env;
-  inboundUserAgent: string;
   origin?: string;
   rawToken: string;
   reqOrigin?: string;
@@ -125,14 +124,15 @@ async function authorize(
 ): Promise<AuthResult> {
   const result = await authenticateAndRateLimit({
     action,
-    ctx: context.ctx,
+    onValidated: ({ user_id, token_id }) => {
+      context.validated = { userId: user_id, tokenId: token_id };
+    },
     env: context.env,
     envOrigin: context.origin,
     permission,
     rawToken: context.rawToken,
     request: context.request,
     requestOrigin: context.reqOrigin,
-    userAgent: context.inboundUserAgent,
     onQuotaDecision: (decision) => {
       context.activity = { endpoint, decision };
     },
@@ -254,11 +254,12 @@ async function routeTeamProgress(context: RouteContext): Promise<Response | null
   const progress = await handleGetTeamProgress(
     context.env,
     auth.validation.token,
-    auth.validation.token.game_mode
+    auth.validation.token.game_mode,
+    context.request.headers.get('If-None-Match')
   );
   return conditionalReadResponse(
     context.request,
-    await prepareReadRepresentation(progress),
+    progress,
     context.origin,
     context.reqOrigin,
     auth.rlHeaders
@@ -442,18 +443,17 @@ export async function handleGatewayRequest(
   if (!rawToken) return errorResponse('Unauthorized', 401, origin, reqOrigin);
   const context: RouteContext = {
     apiPath,
-    ctx,
     env,
-    inboundUserAgent,
     origin,
     rawToken,
     reqOrigin,
     request,
   };
   const result = await dispatchAuthenticated(context);
-  if (context.activity) {
-    const activity = recordRequestActivity(
+  if (context.validated) {
+    const activity = recordAccounting(
       env,
+      context.validated,
       context.activity,
       result.status,
       inboundUserAgent,
@@ -462,11 +462,13 @@ export async function handleGatewayRequest(
     );
     if (ctx) {
       ctx.waitUntil(activity);
-      const attribution = recordProgressCpuAttribution(
-        env.PROGRESS_CPU_ATTRIBUTION_SECRET,
-        context.activity,
-        result.status
-      );
+      const attribution =
+        context.activity &&
+        recordProgressCpuAttribution(
+          env.PROGRESS_CPU_ATTRIBUTION_SECRET,
+          context.activity,
+          result.status
+        );
       if (attribution) ctx.waitUntil(attribution);
     } else {
       await activity;

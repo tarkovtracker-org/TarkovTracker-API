@@ -9,7 +9,7 @@ export type ActivityEndpoint =
   | 'POST /progress/task/objective/{id}'
   | 'POST /progress/task/{id}'
   | 'POST /progress/tasks';
-function clientLabel(userAgent: string, token: string, requestOrigin?: string): string | null {
+export function clientLabel(userAgent: string, token: string, requestOrigin?: string): string | null {
   // Accept only the initial product name. Drop versions, comments, URLs and browser fingerprints.
   const product = /^([a-z][a-z0-9.-]{0,47})\/[0-9][a-z0-9.-]*(?:\s|$)/i.exec(userAgent)?.[1];
   const reportedProduct = product?.toLowerCase();

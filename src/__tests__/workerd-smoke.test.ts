@@ -3,6 +3,15 @@ import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAlia
 import { fileURLToPath, URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHarness, type TestHarness } from 'wrangler';
+import { authResult } from './auth-fixture';
+const runtimeAuth = {
+  ...authResult,
+  token_id: 'runtime-token',
+  user_id: 'runtime-user',
+  permissions: ['GP', 'WP'],
+  game_mode: 'seasonal',
+  note: 'runtime smoke',
+};
 const GATEWAY_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SUPABASE_URL = 'https://supabase.example/project';
 const jsonResponse = (payload: unknown): Response =>
@@ -55,30 +64,17 @@ const createOutboundFetchMock = (
     const url = new URL(requestUrl(input));
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     requests.push({ method, url: url.toString() });
-    if (url.pathname === '/project/rest/v1/api_tokens') {
-      return jsonResponse([
-        {
-          token_id: 'runtime-token',
-          user_id: 'runtime-user',
-          permissions: ['GP', 'WP'],
-          game_mode: 'seasonal',
-          note: 'runtime smoke',
-          is_active: true,
-          usage_count: 0,
-          last_used_at: null,
-          created_at: null,
-          expires_at: null,
-        },
-      ]);
+    if (method === 'POST' && url.pathname === '/project/rest/v1/rpc/authenticate_api_token') {
+      return jsonResponse(runtimeAuth);
     }
     if (url.pathname === '/project/rest/v1/rpc/increment_token_usage') {
       return jsonResponse({ ok: true });
     }
-    if (url.pathname === '/project/rest/v1/supporter_entitlements') return jsonResponse([]);
     if (url.pathname === '/project/rest/v1/rpc/record_api_usage') {
       return jsonResponse({ ok: true });
     }
-    if (url.pathname === '/project/rest/v1/rpc/record_api_request_activity') {
+    if (url.pathname === '/project/rest/v1/rpc/record_api_gateway_accounting' ||
+        url.pathname === '/project/rest/v1/rpc/record_api_request_activity') {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === '/project/rest/v1/rpc/get_progress_task_id_aliases')
@@ -158,6 +154,41 @@ describe('api-gateway workerd smoke', () => {
     await harness?.close();
     vi.unstubAllGlobals();
   }, 30_000);
+  it.each([
+    ['pvp', 'PVP'],
+    ['pve', 'PVE'],
+    ['seasonal', 'SZN'],
+  ])('rechecks %s tokens after a paid read and respects immediate revocation', async (mode, prefix) => {
+    if (!harness) throw new Error('Test harness did not start');
+    const requests: OutboundRequest[] = [];
+    const unhandled: string[] = [];
+    const outbound = createOutboundFetchMock(requests, unhandled);
+    let lookups = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestUrl(input) === `${SUPABASE_URL}/rest/v1/rpc/authenticate_api_token`) {
+        lookups++;
+        return jsonResponse({ ...runtimeAuth, game_mode: mode, tier: 'chad', is_active: lookups === 1 });
+      }
+      return outbound(input, init);
+    });
+    const getToken = () => harness!.getWorker().fetch('https://api.tarkovtracker.org/token', {
+      headers: { Authorization: `Bearer ${prefix}_workerd_test`, 'User-Agent': 'RuntimeSmoke/1.0' },
+    });
+    const paid = await getToken();
+    expect(paid.status).toBe(200);
+    expect(paid.headers.get('X-RateLimit-Limit')).toBe('5000');
+    expect(await paid.json()).not.toHaveProperty('tier');
+    const revoked = await getToken();
+    expect(revoked.status).toBe(401);
+    expect(revoked.headers.has('X-RateLimit-Limit')).toBe(false);
+    await expect(revoked.json()).resolves.toMatchObject({ error: 'Token is inactive' });
+    expect(lookups).toBe(2);
+    await vi.waitFor(() => {
+      // Only the valid read is accounted; the revoked token never is.
+      expect(requests.filter(({ url }) => url.endsWith('/rpc/record_api_gateway_accounting'))).toHaveLength(1);
+    });
+    expect(unhandled).toEqual([]);
+  }, 30_000);
   it.each([204, 503])(
     'retains delayed lifetime fallback after the response (PATCH %s)',
     async (status) => {
@@ -179,6 +210,9 @@ describe('api-gateway workerd smoke', () => {
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = requestUrl(input);
           const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+          if (url.endsWith('/rpc/record_api_gateway_accounting')) {
+            return Response.json({ code: 'PGRST202' }, { status: 404 });
+          }
           if (url.endsWith('/rpc/increment_token_usage')) {
             await incrementGate;
             return new Response(JSON.stringify({ code: 'PGRST202' }), {
@@ -364,7 +398,7 @@ describe('api-gateway workerd smoke', () => {
     const outbound = createOutboundFetchMock([], unhandledUrls);
     const activity: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (requestUrl(input).endsWith('/rpc/record_api_request_activity')) {
+      if (requestUrl(input).endsWith('/rpc/record_api_gateway_accounting')) {
         const body =
           input instanceof Request
             ? await input.clone().text()
@@ -416,16 +450,16 @@ describe('api-gateway workerd smoke', () => {
     let revision = 'first';
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(input);
-      if (url.endsWith('/rpc/read_api_progress') || url.endsWith('/rpc/record_api_request_activity')) {
+      if (url.endsWith('/rpc/read_api_progress_v2') || url.endsWith('/rpc/record_api_gateway_accounting')) {
         const body = input instanceof Request
           ? await input.clone().text()
           : await new Response(init?.body).text();
         const args = JSON.parse(body) as Record<string, unknown>;
-        if (url.endsWith('/rpc/read_api_progress')) {
+        if (url.endsWith('/rpc/read_api_progress_v2')) {
           readArgs.push(args);
           const unchanged = args.p_known_revision === revision && args.p_known_game_edition === edition;
           return jsonResponse({
-            revision, game_edition: edition, unchanged,
+            revision, game_edition: edition, unchanged, tasks_require_trader_levels: true,
             progress_data: unchanged ? null : { level, displayName: 'Runtime Smoke' },
           });
         }
@@ -461,7 +495,7 @@ describe('api-gateway workerd smoke', () => {
       expect.objectContaining({ p_known_revision: 'first', p_known_game_edition: 1 }),
     ]);
     await vi.waitFor(() => expect(activity).toContainEqual(expect.objectContaining({
-      p_endpoint: 'GET /progress', p_status: 304, p_outcome: 'counted',
+      p_endpoint: 'GET /progress', p_status: 304, p_outcome: 'counted', p_reads: 1, p_writes: 0, p_throttled: 0,
     })));
     level = 8;
     revision = 'second';

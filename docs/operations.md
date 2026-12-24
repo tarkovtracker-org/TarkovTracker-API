@@ -43,8 +43,9 @@ Never commit values.
 
 `SUPABASE_URL` must use HTTPS and contain no URL credentials. The gateway preserves its path
 prefix, discards query strings and fragments from the configured URL, and never follows upstream
-redirects. Required Supabase requests have a 10-second deadline. Optional accounting, tier and
-display-name requests retain their 3-second deadlines, and alias-manifest reads retain 5 seconds.
+redirects. Required Supabase requests, including token authentication, have a 10-second deadline.
+Optional accounting, legacy tier and display-name requests retain their 3-second deadlines, and
+alias-manifest reads retain 5 seconds.
 The Tracker quest availability lookup has a 2-second deadline, including the response body.
 
 ## Before merging a deploying change
@@ -200,12 +201,41 @@ deletions. No apply was pending. Five earlier attempts without receipts are excl
 deletion count. Leave untouched legacy records in place. Do not replay historical deletes.
 See [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16) for the disposition.
 
+## Token authentication rollout
+
+Deploy TarkovTracker's migration and verify its pgTAP surface assertions **before** merging the
+Worker change. Confirm PostgREST exposes `authenticate_api_token(p_token_hash text) returns jsonb`
+to `service_role` only, returns `null` for no match, and preserves inactive and expired rows.
+Verify the effective tier, quota headers and immediate revocation in PvP, PvE and Seasonal.
+Only HTTP 400/404 with `PGRST202` permits the legacy two-read path; it is not a deployment plan.
+Other RPC failures and malformed results fail authentication with 500. Monitor auth errors and
+latency without recording bearer tokens, hashes, keys or response bodies.
+
 ## Conditional solo progress rollout
 
 The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's
-`read_api_progress` RPC and revision trigger. Compare warm conditional reads and full reads by
+`read_api_progress` RPC and revision trigger. Before the gateway accounting cutover, verify
+Tracker migration `20261220020000_gateway_accounting.sql` exposes `record_api_gateway_accounting`
+to the service role in PostgREST. Deploy SQL, then the approved Worker. Roll back the Worker
+first; keep the legacy accounting RPCs.
+Before deploying preference-aware reads, verify the same migration exposes `read_api_progress_v2`
+to the service role, and that production Pages answers authenticated release probes with
+build-scoped `v2:<build SHA>:<encoded catalog identity>` releases (Tracker #1890). Older Pages
+releases stay compatible with full evaluations, but probe reuse stays disabled.
+Deploy SQL, then Pages, then the approved Worker. Roll back the Worker first; keep the v1 RPC.
+Compare warm conditional reads and full reads by
 mode and payload size, and monitor latency and errors. Set the flag back to `false` to restore
 the previous read path.
+
+## Team progress rollout
+
+**Merge gate:** TarkovTracker migration `20261221210000` and the matching `api_gateway_surface`
+pgTAP assertion must land first. Verify the service-role-only `read_api_team_progress(uuid, text)`
+RPC in the target database before deploying the Worker. Confirm that membership, active season,
+progress, edition and fallback name changes invalidate its revision. Check PvP, PvE and Seasonal
+team and solo reads, including a conditional poll after a member leaves. Only a missing signature
+(HTTP 400/404 with `PGRST202`) enables the legacy path during schema propagation; this is not a
+substitute for the migration. `PROGRESS_READ_REVISION_ENABLED` controls personal reads only.
 
 ## Task identity rollout (#1302)
 

@@ -1,6 +1,8 @@
 import { logger } from './utils/logger';
 import { updateTokenUsage } from './services/token-usage';
-import { fetchSupabaseJson } from './services/supabase';
+import { lookupApiToken } from './services/api-token';
+import { supabaseFailureReason } from './services/supabase';
+import type { ApiTier } from './limits';
 import type { Env, ApiToken, Permission } from './types';
 const TOKEN_PREFIX_GAME_MODES: ReadonlyArray<readonly [string, ApiToken['game_mode']]> = [
   ['PVP_', 'pvp'],
@@ -39,27 +41,22 @@ export async function validateToken(
   env: Env,
   token: string,
   requiredPermission?: Permission,
-  ctx?: Pick<ExecutionContext, 'waitUntil'>
-): Promise<{ valid: true; token: ApiToken } | { valid: false; error: string; status: number }> {
+  ctx?: Pick<ExecutionContext, 'waitUntil'> | ((token: ApiToken) => void)
+): Promise<
+  | { valid: true; token: ApiToken; tier: ApiTier | undefined }
+  | { valid: false; error: string; status: number }
+> {
   try {
     // Validate token format (must have valid prefix)
     const prefixGameMode = getTokenPrefixGameMode(token);
     if (!prefixGameMode) {
       return { valid: false, error: 'Invalid token format', status: 401 };
     }
-    // Hash the token for lookup
-    const tokenHash = await sha256(token);
-    const select =
-      'token_id,user_id,permissions,game_mode,is_active,usage_count,last_used_at,created_at,expires_at,note';
-    const tokens = await fetchSupabaseJson<ApiToken[]>(
-      env,
-      `/rest/v1/api_tokens?token_hash=eq.${tokenHash}&select=${select}&limit=1`,
-      'Token validation failed'
-    );
-    if (!tokens.length) {
+    const lookup = await lookupApiToken(env, await sha256(token));
+    if (!lookup) {
       return { valid: false, error: 'Invalid token', status: 401 };
     }
-    const row = tokens[0];
+    const { row, tier } = lookup;
     if (row.game_mode !== prefixGameMode) {
       logger.error('token game mode mismatch', {
         tokenId: row.token_id,
@@ -97,13 +94,16 @@ export async function validateToken(
       created_at: row.created_at,
       expires_at: row.expires_at,
     };
-    // Update usage stats (non-blocking)
-    const accounting = updateTokenUsage(env, safeToken.token_id);
-    if (ctx) ctx.waitUntil(accounting);
-    else await accounting;
-    return { valid: true, token: safeToken };
+    // The router combines accounting after dispatch. Standalone callers still increment here.
+    if (typeof ctx === 'function') ctx(safeToken);
+    else {
+      const accounting = updateTokenUsage(env, safeToken.token_id);
+      if (ctx) ctx.waitUntil(accounting);
+      else await accounting;
+    }
+    return { valid: true, token: safeToken, tier };
   } catch (error) {
-    console.error('Token validation error:', error);
+    console.error('Token validation error:', { reason: supabaseFailureReason(error) });
     return { valid: false, error: 'Token validation failed', status: 500 };
   }
 }

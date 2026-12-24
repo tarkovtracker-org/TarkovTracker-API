@@ -4,19 +4,24 @@ import { logger } from './utils/logger';
 type RateLimitAnchor = 'utc-day';
 type RateLimitOptions = {
   anchor?: RateLimitAnchor;
+  cost?: number;
+  returnUnused?: number;
+  returnResetAt?: number;
 };
-type RateLimitConfig = {
+type RateLimitConfig = RateLimitOptions & {
   anchor?: RateLimitAnchor;
   ephemeral: boolean;
   limit: number;
   windowSec: number;
 };
 type RateLimitResponse = {
+  granted?: number;
   allowed: boolean;
   remaining: number;
   resetAt: number;
 };
 type LimiterPayload = {
+  granted?: unknown;
   allowed?: unknown;
   remaining?: unknown;
   resetAt?: unknown;
@@ -30,6 +35,7 @@ export type RateLimitState = {
   ephemeral?: boolean;
 };
 export type RateLimitResult = {
+  granted?: number;
   allowed: boolean;
   unavailable?: boolean;
   reason?: LimiterUnavailableReason;
@@ -69,12 +75,37 @@ async function parseRateLimitConfig(request: Request): Promise<RateLimitConfig |
   const windowSec = positiveNumber(payload.windowSec);
   if (limit === null || windowSec === null) return badRequest();
   if (payload.anchor !== undefined && payload.anchor !== 'utc-day') return badRequest();
+  const { cost, returnUnused, returnResetAt } = payload;
+  if (
+    cost !== undefined &&
+    (typeof cost !== 'number' || !Number.isInteger(cost) || cost < 1 || cost > 10)
+  )
+    return badRequest();
+  if (returnUnused !== undefined || returnResetAt !== undefined) {
+    if (
+      payload.anchor !== 'utc-day' ||
+      cost === undefined ||
+      typeof returnUnused !== 'number' ||
+      !Number.isInteger(returnUnused) ||
+      returnUnused < 0 ||
+      returnUnused > 9 ||
+      typeof returnResetAt !== 'number' ||
+      !Number.isSafeInteger(returnResetAt)
+    )
+      return badRequest();
+  }
   return {
+    cost,
+    returnUnused: typeof returnUnused === 'number' ? returnUnused : undefined,
+    returnResetAt: typeof returnResetAt === 'number' ? returnResetAt : undefined,
     anchor: payload.anchor === 'utc-day' ? 'utc-day' : undefined,
     ephemeral: payload.retain !== true,
     limit,
     windowSec,
   };
+}
+export function canReserveDailyReads(now: number, resetAt: number): boolean {
+  return resetAt === nextUtcMidnight(now) && resetAt - now > UTC_RESET_SKEW_MS;
 }
 function shouldResetState(
   state: RateLimitState | undefined,
@@ -156,6 +187,22 @@ export class ApiGatewayRateLimiter extends DurableObject<Env> {
   }
   private async consume(config: RateLimitConfig, data: RateLimitState): Promise<Response> {
     if (config.ephemeral) await this.scheduleCleanup(data);
+    if (config.cost !== undefined) {
+      const credit = config.returnResetAt === data.resetAt ? (config.returnUnused ?? 0) : 0;
+      const used = Math.max(0, data.count - credit);
+      const granted = Math.min(config.cost, Math.max(0, config.limit - used));
+      const count = used + granted;
+      if (count !== data.count) {
+        await this.ctx.storage.put('state', { ...data, count });
+        data.count = count;
+      }
+      return this.json({
+        allowed: granted > 0,
+        granted,
+        remaining: Math.max(0, config.limit - count),
+        resetAt: data.resetAt,
+      });
+    }
     if (data.count >= config.limit) {
       return this.json({ allowed: false, remaining: 0, resetAt: data.resetAt });
     }
@@ -223,7 +270,7 @@ function limiterRequest(
     body: JSON.stringify({
       limit,
       windowSec,
-      anchor: options?.anchor,
+      ...options,
     }),
     signal,
   };
@@ -291,11 +338,23 @@ function normalizeLimiterPayload(
   data: LimiterPayload,
   limit: number,
   windowSec: number,
-  anchor?: RateLimitAnchor
+  options?: RateLimitOptions
 ): RateLimitResult | null {
   if (!isAllowed(data.allowed)) return null;
   if (!isRemaining(data.remaining, data.allowed, limit)) return null;
-  if (!isResetAt(data.resetAt, Date.now(), windowSec, anchor)) return null;
+  if (!isResetAt(data.resetAt, Date.now(), windowSec, options?.anchor)) return null;
+  const grant = data.granted;
+  if (options?.cost !== undefined && grant !== undefined) {
+    if (
+      typeof grant !== 'number' ||
+      !Number.isInteger(grant) ||
+      grant < 0 ||
+      grant > options.cost ||
+      grant > 0 !== data.allowed ||
+      data.remaining + grant > limit
+    )
+      return null;
+  }
   if (!data.allowed) {
     return {
       allowed: false,
@@ -307,6 +366,7 @@ function normalizeLimiterPayload(
   }
   return {
     allowed: true,
+    ...(options?.cost !== undefined && typeof grant === 'number' && { granted: grant }),
     limit,
     remaining: data.remaining,
     resetAt: data.resetAt,
@@ -316,7 +376,7 @@ async function parseRateLimitResponse(
   response: Response,
   limit: number,
   windowSec: number,
-  anchor?: RateLimitAnchor
+  options?: RateLimitOptions
 ): Promise<RateLimitResult> {
   if (!response.ok) return unavailable('http_status');
   let data: unknown;
@@ -327,7 +387,7 @@ async function parseRateLimitResponse(
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return unavailable('bad_json');
   return (
-    normalizeLimiterPayload(data as LimiterPayload, limit, windowSec, anchor) ?? unavailable('bad_json')
+    normalizeLimiterPayload(data as LimiterPayload, limit, windowSec, options) ?? unavailable('bad_json')
   );
 }
 export async function rateLimit(
@@ -339,6 +399,6 @@ export async function rateLimit(
 ): Promise<RateLimitResult> {
   const response = await callRateLimiter(env, key, limit, windowSec, options);
   return response instanceof Response
-    ? parseRateLimitResponse(response, limit, windowSec, options?.anchor)
+    ? parseRateLimitResponse(response, limit, windowSec, options)
     : response;
 }

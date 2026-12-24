@@ -3,34 +3,33 @@ import { validateToken } from '../auth';
 import worker from '../index';
 import { logger } from '../utils/logger';
 import type { Env } from '../types';
+import { authResult } from './auth-fixture';
 const env = {
   SUPABASE_URL: 'https://supabase.example',
   SUPABASE_SERVICE_ROLE_KEY: 'secret-service-key',
 } as Env;
 const row = {
+  ...authResult,
   token_id: 'token-id',
   user_id: 'user-id',
-  permissions: ['GP'],
-  game_mode: 'pvp',
-  is_active: true,
   usage_count: 12,
-  expires_at: null,
   note: 'private-note',
 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 function setup(
   rpc: () => Promise<Response>,
   patch = async () => new Response(null, { status: 204 }),
-  lookup: unknown = [row]
+  lookup: unknown = row
 ) {
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil: vi.fn((promise: Promise<unknown>) => pending.push(promise)) };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/rpc/authenticate_api_token')) return json(lookup);
     if (init?.method === 'POST') {
-      return String(input).includes('/increment_token_usage') ? rpc() : json(null);
+      return /\/(increment_token_usage|record_api_gateway_accounting)$/.test(String(input)) ? rpc() : json(null);
     }
     if (init?.method === 'PATCH') return patch();
-    return json(lookup);
+    throw new Error('Unexpected token lookup');
   });
   vi.stubGlobal('fetch', fetchMock);
   const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
@@ -64,7 +63,7 @@ describe('token lifetime accounting', () => {
       );
       expect(response.status).toBe(429);
       expect(response.headers.get('X-RateLimit-Remaining')).toBe('0');
-      expect(pending).toHaveLength(3); // Lifetime, daily totals, and request activity.
+      expect(pending).toHaveLength(1); // One transaction retains all three writes.
     } finally {
       release(new Response(null, { status: 204 }));
       await Promise.all(pending);
@@ -88,17 +87,17 @@ describe('token lifetime accounting', () => {
     expect(ctx.waitUntil).not.toHaveBeenCalled();
   });
   it.each([
-    ['invalid format', 'invalid', [row]],
-    ['unknown token', 'PVP_private-token', []],
-    ['inactive', 'PVP_private-token', [{ ...row, is_active: false }]],
-    ['expired', 'PVP_private-token', [{ ...row, expires_at: '2000-01-01' }]],
-    ['mode mismatch', 'PVE_private-token', [row]],
-    ['permission denied', 'PVP_private-token', [{ ...row, permissions: [] }]],
-  ])('does not count %s', async (_name, token, lookup) => {
+    ['invalid', row, 401, 'Invalid token format'],
+    ['PVP_private-token', null, 401, 'Invalid token'],
+    ['PVP_private-token', { ...row, is_active: false }, 401, 'Token is inactive'],
+    ['PVP_private-token', { ...row, expires_at: '2000-01-01' }, 401, 'Token has expired'],
+    ['PVE_private-token', row, 401, 'Token game mode mismatch'],
+    ['PVP_private-token', { ...row, permissions: [] }, 403, 'Missing required permission: GP'],
+  ] as const)('does not count a rejected token (case %#)', async (token, lookup, status, error) => {
     const { ctx, pending, fetchMock } = setup(async () => json(null), undefined, lookup);
-    expect((await validateToken(env, token, 'GP', ctx)).valid).toBe(false);
+    expect(await validateToken(env, token, 'GP', ctx)).toEqual({ valid: false, status, error });
     expect(pending).toHaveLength(0);
-    expect(fetchMock.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(token === 'invalid' ? 0 : 1);
   });
   it.each([
     [401, 'authorization'],
@@ -168,8 +167,9 @@ describe('token lifetime accounting', () => {
   it('bounds a stalled increment to three seconds', async () => {
     vi.useFakeTimers();
     const { ctx, pending, fetchMock, warn } = setup(async () => json(null));
-    fetchMock.mockImplementation(async (_input, init) => {
-      if (!init?.method) return json([row]);
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/rpc/authenticate_api_token')) return json(row);
+      if (!init?.method) throw new Error('Missing accounting method');
       return new Promise<Response>((_resolve, reject) => {
         init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
       });
@@ -189,8 +189,9 @@ describe('token lifetime accounting', () => {
     async (stage) => {
       vi.useFakeTimers();
       const { ctx, pending, warn, fetchMock } = setup(async () => json(null));
-      fetchMock.mockImplementation(async (_input, init) => {
-        if (!init?.method) return json([row]);
+      fetchMock.mockImplementation(async (input, init) => {
+        if (String(input).endsWith('/rpc/authenticate_api_token')) return json(row);
+        if (!init?.method) throw new Error('Missing accounting method');
         if (stage === 'fallback' && init.method === 'POST') return json({ code: 'PGRST202' }, 404);
         if (stage === 'error_body') {
           const body = new ReadableStream<Uint8Array>({
@@ -239,7 +240,8 @@ describe('token lifetime accounting', () => {
     const { ctx, pending } = setup(() => gate);
     try {
       const result = await validateToken(env, 'PVP_private-token', 'GP', ctx);
-      expect(result).toMatchObject({ valid: true, token: { usage_count: 12 } });
+      expect(result).toMatchObject({ valid: true, tier: 'free', token: { usage_count: 12, token_hash: '' } });
+      expect(result).not.toHaveProperty('token.tier');
       expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
     } finally {
       release(new Response(null, { status: 204 }));

@@ -1,15 +1,16 @@
 import { validateToken } from './auth';
 import { ABUSE_GATE_PERIOD_SEC, DAILY_WINDOW_SEC, TIER_LIMITS, upgradeMessage } from './limits';
 import { rateLimit } from './rateLimiter';
+import { clearReadLeases, readQuota } from './readLeases';
 import { errorResponse, rateLimitHeaders, retryAfterSeconds } from './responses';
 import { resolveTier } from './services/supporter';
-import { recordUsage } from './services/usage';
+import type { ApiTier } from './limits';
 import type { RateLimitResult } from './rateLimiter';
 import type { ApiToken, Env, Permission } from './types';
 type Action = 'progress-read' | 'progress-write' | 'token-info';
 type UsageKind = 'read' | 'write';
-type ApiTier = Awaited<ReturnType<typeof resolveTier>>;
 export type QuotaDecision = {
+  tier: ApiTier;
   tokenId: string;
   userId: string;
   kind: UsageKind;
@@ -25,15 +26,14 @@ type AuthSuccess = {
 };
 export type AuthenticationContext = {
   action: Action;
-  ctx?: ExecutionContext;
+  onValidated: (token: ApiToken) => void;
   env: Env;
   envOrigin?: string;
   permission: Permission;
   rawToken: string;
   request: Request;
   requestOrigin?: string;
-  userAgent?: string | null;
-  onQuotaDecision?: (decision: QuotaDecision) => void;
+  onQuotaDecision: (decision: QuotaDecision) => void;
 };
 async function hashIp(ip: string, secret?: string): Promise<string | null> {
   if (!secret) return null;
@@ -126,28 +126,9 @@ async function enforceAbuseGate(context: AuthenticationContext): Promise<Respons
     'Retry-After': String(ABUSE_GATE_PERIOD_SEC),
   });
 }
-function trackUsage(
-  context: AuthenticationContext,
-  token: ApiToken,
-  tier: ApiTier,
-  kind: UsageKind,
-  throttled: boolean
-): void {
-  const promise = recordUsage(context.env, {
-    userId: token.user_id,
-    tokenId: token.token_id,
-    tier,
-    kind,
-    throttled,
-    userAgent: context.userAgent ?? null,
-  });
-  context.ctx?.waitUntil(promise);
-}
 function unavailableQuotaResult(
   context: AuthenticationContext,
   token: ApiToken,
-  tier: ApiTier,
-  kind: UsageKind,
   daily: RateLimitResult
 ): AuthSuccess {
   console.warn(
@@ -159,7 +140,6 @@ function unavailableQuotaResult(
       reason: daily.reason,
     })
   );
-  trackUsage(context, token, tier, kind, false);
   return { validation: { valid: true, token }, rlHeaders: {} };
 }
 function exceededQuotaResponse(
@@ -170,7 +150,6 @@ function exceededQuotaResponse(
   daily: RateLimitResult,
   headers: Record<string, string>
 ): Response {
-  trackUsage(context, token, tier, kind, true);
   console.warn({
     event: 'daily_quota_429',
     action: context.action,
@@ -186,6 +165,7 @@ const MAX_DENIALS = 1000;
 const denials = new Map<string, { limit: number; resetAt: number }>();
 export function clearDailyDenials(): void {
   denials.clear();
+  clearReadLeases();
 }
 export async function dailyQuota(
   env: Env,
@@ -194,13 +174,18 @@ export async function dailyQuota(
   limit: number
 ): Promise<RateLimitResult> {
   const key = `daily-${kind}:${userId}`;
+  // Other isolates can restore capacity when they return unspent units.
+  if (kind === 'read' && env.DAILY_READ_LEASE_MODE === 'enforce') return readQuota(env, key, limit);
   const cached = denials.get(key);
   if (cached && limit <= cached.limit && Date.now() < cached.resetAt) {
     denials.delete(key);
     denials.set(key, cached);
     return { allowed: false, message: 'Rate limit exceeded', limit, remaining: 0, resetAt: cached.resetAt };
   }
-  const result = await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
+  const result =
+    kind === 'read'
+      ? await readQuota(env, key, limit)
+      : await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
   if (!result.allowed && result.remaining === 0 && result.resetAt && result.resetAt > Date.now()) {
     denials.delete(key);
     denials.set(key, { limit, resetAt: result.resetAt });
@@ -210,15 +195,16 @@ export async function dailyQuota(
 }
 async function enforceDailyQuota(
   context: AuthenticationContext,
-  token: ApiToken
+  token: ApiToken,
+  tier: ApiTier
 ): Promise<AuthSuccess | Response> {
   const kind: UsageKind = context.action === 'progress-write' ? 'write' : 'read';
-  const tier = await resolveTier(context.env, token.user_id);
   const limits = TIER_LIMITS[tier];
   const limit = kind === 'write' ? limits.writesPerDay : limits.readsPerDay;
   const daily = await dailyQuota(context.env, token.user_id, kind, limit);
   const headers = rateLimitHeaders(daily);
-  context.onQuotaDecision?.({
+  context.onQuotaDecision({
+    tier,
     tokenId: token.token_id,
     userId: token.user_id,
     kind,
@@ -229,11 +215,10 @@ async function enforceDailyQuota(
     resetAt: daily.resetAt ?? null,
   });
   if (daily.allowed) {
-    trackUsage(context, token, tier, kind, false);
     return { validation: { valid: true, token }, rlHeaders: headers };
   }
   return daily.unavailable
-    ? unavailableQuotaResult(context, token, tier, kind, daily)
+    ? unavailableQuotaResult(context, token, daily)
     : exceededQuotaResponse(context, token, tier, kind, daily, headers);
 }
 export async function authenticateAndRateLimit(
@@ -245,7 +230,7 @@ export async function authenticateAndRateLimit(
     context.env,
     context.rawToken,
     context.permission,
-    context.ctx
+    context.onValidated
   );
   if (!validation.valid) {
     return errorResponse(
@@ -255,5 +240,6 @@ export async function authenticateAndRateLimit(
       context.requestOrigin
     );
   }
-  return enforceDailyQuota(context, validation.token);
+  const tier = validation.tier ?? (await resolveTier(context.env, validation.token.user_id));
+  return enforceDailyQuota(context, validation.token, tier);
 }
