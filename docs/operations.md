@@ -35,6 +35,7 @@ until its PR merges.
 | `SUPABASE_SERVICE_ROLE_KEY` | secret                      | Service-role access to the objects in `supabase-surface.json` |
 | `MAP_AVAILABILITY_SERVICE_TOKEN` | secret                 | Matches Tracker’s `NUXT_MAP_AVAILABILITY_SERVICE_TOKEN`      |
 | `IP_HASH_SECRET`            | secret                      | HMAC key for `ip_hash` in abuse-gate logs                     |
+| `PROGRESS_CPU_ATTRIBUTION_SECRET` | secret, optional     | At least 32 characters; turns on [CPU attribution](#progress-cpu-attribution-preview-candidate) |
 | `ALLOWED_ORIGIN`            | `[vars]` in `wrangler.toml` | CORS allow-list                                               |
 | `API_HOST`                  | `[vars]` in `wrangler.toml` | Host treated as the API host                                  |
 
@@ -106,10 +107,10 @@ match Cloudflare Billing. Never use an apparent reconciliation to claim exact pe
 From the API checkout, generate the synthetic example first:
 
 ```sh
-node scripts/cpu-attribution-report.mjs scripts/fixtures/cpu-attribution.example.json > cpu-report.html
+node scripts/cpu-attribution-report.mjs scripts/fixtures/cpu-attribution.example.json > ~/cpu-report.html
 ```
 
-Open the HTML locally. To use real data, copy the example's JSON shape into a private file outside
+Open the HTML locally; keep the output outside the checkout. To use real data, copy the example's JSON shape into a private file outside
 the checkout and replace its contents with the projected values for one UTC day (`start` and
 `end` are consecutive UTC midnights, start inclusive). Use `accountCpuMs: null` when unavailable.
 Provide one `services` row per Worker or Pages project with a measured total. Mark it `complete`
@@ -129,25 +130,123 @@ sections show **observed** CPU, matched coverage, and 304s to help distinguish r
 polling from expensive responses. A 304 confirms the conditional request matched; it does not mean
 it was CPU-free or abusive. Rows without a caller match stay unattributed.
 
+### What the caller label protects
+
+The `key_…` label protects the **exported report only**. It does not anonymize Workers Logs: anyone
+with Workers Logs access can re-identify it. Over-quota (`daily_quota_429`) and quota-unavailable
+(`daily_quota_unavailable`) requests log the raw `user_id` and `token_id` in the same invocation
+as the attribution event, and the label is stable for a token until the secret rotates, so one such
+request identifies every event carrying that label. Treat these logs as personal data: restrict
+Workers Logs access accordingly and never copy raw identifiers into a report.
+
 ### Preview validation and rollout gate
 
-Caller events are off by default. On an isolated preview only, use a dedicated, randomly generated
-high-entropy `PROGRESS_CPU_ATTRIBUTION_SECRET` (at least 32 characters); do not reuse the IP hashing
-key. The gateway emits at most one event per verified credential on the two read paths, on a random
-10% application sample of requests that reached the daily quota decision. Cloudflare can sample
-or drop events as well. Missing rows are not proof of anonymous traffic: they can be unsampled,
-pre-authentication rejections, ingestion misses, or requests that did not finish. A `key_…` label
-is an HMAC pseudonym for a credential, not a person, app identity, or proof of abuse. Do not join
-across secret rotations or show the raw IDs in a report.
+Caller events are off by default. They need a dedicated, randomly generated high-entropy
+`PROGRESS_CPU_ATTRIBUTION_SECRET` (at least 32 characters; shorter values leave events off); do not
+reuse the IP hashing key. The gateway emits at most one event per request on the two read paths, on
+a random 10% application sample of requests that reached the daily quota decision. Cloudflare can
+sample or drop events as well. Missing rows are not proof of anonymous traffic: they can be
+unsampled, pre-authentication rejections, ingestion misses, or requests that did not finish. A
+`key_…` label is an HMAC pseudonym for a credential, not a person, app identity, or proof of abuse.
+Do not join across secret rotations.
 
-Before rollout, verify a synthetic test key on both routes, including an unchanged conditional
-read (304), and confirm a rejected credential produces no caller event. Check that custom and
-invocation records share the platform request ID. The custom event should contain the `key_…`
-caller pseudonym, but no token, secret, raw credential or account ID, or IP address. Compare CPU
-per request, p95 latency, error rates, and log volume with telemetry off
-and on in the same preview; retain the existing auth, quota, ETag, and private cache behavior.
-Make any production enablement a separate decision. To turn it off, remove the attribution secret
-using an authorized Worker configuration change. No changes to traffic limits are needed.
+**Setting this secret on `api-gateway` is production enablement.** `api-gateway` is the only
+deployed Worker, `wrangler.toml` disables `workers_dev` and `preview_urls`, and `wrangler secret
+put` deploys immediately. Never set it there to "try" the feature. Validate on a separately named,
+temporary Worker instead. The commands below are a runbook for an authorized operator.
+
+#### Preview Worker
+
+Prerequisites: a **non-production** Supabase project that already has every object in
+`supabase-surface.json`, and synthetic API tokens created there for synthetic users. Never copy
+production tokens, data or keys into it.
+
+From the checkout of the candidate commit, save this as `wrangler.preview.toml` in the repository
+root (do not commit it). Replace `<subdomain>` with the account's `workers.dev` subdomain. It has
+its own name, its own Durable Object namespace (no `script_name`), its own abuse-gate
+`namespace_id` (bindings sharing an id share counters across Workers, so confirm no other Worker
+uses it) and no `routes`. Keep the remaining settings aligned with `wrangler.toml`.
+
+```toml
+name = "api-gateway-attribution-preview"
+main = "src/index.ts"
+compatibility_date = "2026-08-25"
+workers_dev = true
+preview_urls = false
+
+[placement]
+mode = "smart"
+
+[observability]
+enabled = true
+
+[durable_objects]
+bindings = [
+  { name = "API_GATEWAY_LIMITER", class_name = "ApiGatewayRateLimiter" },
+]
+
+[[ratelimits]]
+name = "API_ABUSE_LIMITER"
+namespace_id = "9083"
+
+  [ratelimits.simple]
+  limit = 300
+  period = 60
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ApiGatewayRateLimiter"]
+
+[vars]
+ALLOWED_ORIGIN = "http://localhost:3000"
+API_HOST = "api-gateway-attribution-preview.<subdomain>.workers.dev"
+TASK_ID_ALIASES_ENABLED = "true"
+PROGRESS_READ_REVISION_ENABLED = "true"
+DAILY_READ_LEASE_MODE = "off"
+```
+
+Deploy, then set the secrets. Every command names the preview config; check the Worker name in
+Wrangler's output before entering a value. Each `secret put` prompts for the value.
+
+```bash
+node scripts/prepare-contracts.mjs
+pnpm exec wrangler deploy --config wrangler.preview.toml
+pnpm exec wrangler secret put SUPABASE_URL --config wrangler.preview.toml
+pnpm exec wrangler secret put SUPABASE_SERVICE_ROLE_KEY --config wrangler.preview.toml
+```
+
+Take the telemetry-off measurements now, then turn telemetry on:
+
+```bash
+openssl rand -hex 32 # use as the value below
+pnpm exec wrangler secret put PROGRESS_CPU_ATTRIBUTION_SECRET --config wrangler.preview.toml
+```
+
+Using only the synthetic tokens against the preview host, verify both routes, including an
+unchanged conditional read (304), and confirm a rejected credential produces no caller event.
+Check that custom and invocation records share the platform request ID. The custom event should
+contain the `key_…` caller pseudonym, but no token, secret, raw credential or account ID, or IP
+address. Compare CPU per request, p95 latency, error rates, and log volume with telemetry off and on;
+retain the existing auth, quota, ETag, and private cache behavior.
+
+Tear down when finished, including after a failed validation:
+
+```bash
+pnpm exec wrangler delete --config wrangler.preview.toml
+rm wrangler.preview.toml
+```
+
+Confirm in the dashboard that neither the preview Worker nor its Durable Object namespace remains,
+then revoke the synthetic tokens in the non-production project.
+
+#### Production
+
+Production enablement is a separate, explicitly authorized decision. No changes to traffic limits
+are needed. To turn attribution off again:
+
+```bash
+pnpm exec wrangler secret delete PROGRESS_CPU_ATTRIBUTION_SECRET --config wrangler.toml
+```
 
 Keep projected input and reports within operator-only storage, out of Git, and delete raw inputs
 once the daily aggregate is validated. Use short retention for pseudonymous reports. Set alerts

@@ -107,6 +107,7 @@ type BaseFetchMockOptions = {
   userProgress?: Record<string, unknown>;
   permissions?: string[];
   gameMode?: GameMode;
+  tokenId?: string;
   tokenUserId?: string;
   teamRpc?: () => Response;
   teamId?: string | null;
@@ -133,6 +134,7 @@ const createBaseFetchMock = ({
   },
   permissions = ['WP'],
   gameMode = 'pvp',
+  tokenId = authResult.token_id,
   tokenUserId = 'user-1',
   teamRpc = () => jsonResponse({ code: 'PGRST202' }, 404),
   teamId = null,
@@ -145,6 +147,7 @@ const createBaseFetchMock = ({
     if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) {
       return jsonResponse({
         ...authResult,
+        token_id: tokenId,
         user_id: tokenUserId,
         permissions,
         game_mode: gameMode,
@@ -3291,6 +3294,89 @@ describe('progress CPU attribution', () => {
     } finally {
       random.mockRestore();
       info.mockRestore();
+    }
+  });
+  async function attributionEvents(
+    path: string,
+    { env = {}, init, mock = {} }: { env?: Partial<Env>; init?: RequestInit; mock?: BaseFetchMockOptions } = {}
+  ) {
+    vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP', 'TP', 'WP'], ...mock }));
+    const { pending, ctx } = deferredWork();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const response = await worker.fetch(
+        buildRequest(path, { headers: AUTH_HEADERS, ...init }),
+        { ...BASE_ENV, PROGRESS_CPU_ATTRIBUTION_SECRET: secret, ...env },
+        ctx
+      );
+      await Promise.all(pending);
+      const events = info.mock.calls
+        .map(([entry]) => entry)
+        .filter((entry) => entry?.event === 'progress_cpu_attribution_v1');
+      return { status: response.status, events };
+    } finally {
+      random.mockRestore();
+      info.mockRestore();
+    }
+  }
+  // HMAC-SHA-256(secret, 'progress-cpu-attribution:v1:token-1'), first 16 bytes.
+  const tokenOneLabel = 'key_ec9ded1c5d840a46d99dba2e9b0b80ca';
+  it('labels a caller with the keyed digest of its token id', async () => {
+    const { events } = await attributionEvents('/progress');
+    expect(events.map((event) => event.caller)).toEqual([tokenOneLabel]);
+  });
+  it('labels two tokens of one user differently', async () => {
+    const first = await attributionEvents('/progress', { mock: { tokenId: 'token-1' } });
+    const second = await attributionEvents('/progress', { mock: { tokenId: 'token-2' } });
+    expect(first.events).toHaveLength(1);
+    expect(second.events).toHaveLength(1);
+    expect(second.events[0].caller).not.toBe(first.events[0].caller);
+  });
+  it.each([
+    [31, 0],
+    [32, 1],
+  ])('with a %i-character secret emits %i events', async (length, count) => {
+    const env = { PROGRESS_CPU_ATTRIBUTION_SECRET: 'x'.repeat(length) };
+    const { status, events } = await attributionEvents('/progress', { env });
+    expect(status).toBe(200);
+    expect(events).toHaveLength(count);
+  });
+  it.each([
+    ['GET /token', '/token', undefined],
+    ['a POST', '/progress/level/5', { method: 'POST', headers: AUTH_HEADERS }],
+  ])('emits nothing for %s', async (_name, path, init) => {
+    const { status, events } = await attributionEvents(path, { init });
+    expect(status).toBe(200);
+    expect(events).toEqual([]);
+  });
+  // The label only protects the exported report: these logs name the caller beside it.
+  it.each([
+    ['throttled', 'daily_quota_429', makeLimiter({ allowed: false, remaining: 0 })],
+    [
+      'unavailable',
+      'daily_quota_unavailable',
+      {
+        idFromName: (name: string) => name,
+        get: () => ({ fetch: async () => new Response(null, { status: 500 }) }),
+      } as unknown as Env['API_GATEWAY_LIMITER'],
+    ],
+  ])('logs raw ids beside the label when quota is %s', async (quota, logName, limiter) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { status, events } = await attributionEvents('/progress', {
+        env: { API_GATEWAY_LIMITER: limiter },
+      });
+      expect(status).toBe(quota === 'throttled' ? 429 : 200);
+      expect(events).toEqual([expect.objectContaining({ caller: tokenOneLabel, quota })]);
+      const logs = warn.mock.calls.map(([entry]) =>
+        typeof entry === 'string' ? JSON.parse(entry) : entry
+      );
+      expect(logs).toContainEqual(
+        expect.objectContaining({ event: logName, user_id: 'user-1', token_id: 'token-1' })
+      );
+    } finally {
+      warn.mockRestore();
     }
   });
 });

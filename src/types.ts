@@ -6,7 +6,6 @@ type RequiredEnv = Pick<
 export type Env = RequiredEnv &
   Partial<Omit<CloudflareEnv, keyof RequiredEnv | 'DAILY_READ_LEASE_MODE'>> & {
     DAILY_READ_LEASE_MODE?: 'off' | 'shadow' | 'enforce';
-    PROGRESS_CPU_ATTRIBUTION_SECRET?: string;
   };
 // API Token from database
 export type GameMode = 'pvp' | 'pve' | 'seasonal';
