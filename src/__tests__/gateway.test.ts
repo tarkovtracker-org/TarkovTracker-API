@@ -3321,10 +3321,10 @@ describe('progress CPU attribution', () => {
     }
   }
   // HMAC-SHA-256(secret, 'progress-cpu-attribution:v1:token-1'), first 16 bytes.
-  const tokenOneLabel = 'key_ec9ded1c5d840a46d99dba2e9b0b80ca';
+  const expectedLabel = 'key_ec9ded1c5d840a46d99dba2e9b0b80ca';
   it('labels a caller with the keyed digest of its token id', async () => {
     const { events } = await attributionEvents('/progress');
-    expect(events.map((event) => event.caller)).toEqual([tokenOneLabel]);
+    expect(events.map((event) => event.caller)).toEqual([expectedLabel]);
   });
   it('labels two tokens of one user differently', async () => {
     const first = await attributionEvents('/progress', { mock: { tokenId: 'token-1' } });
@@ -3368,7 +3368,7 @@ describe('progress CPU attribution', () => {
         env: { API_GATEWAY_LIMITER: limiter },
       });
       expect(status).toBe(quota === 'throttled' ? 429 : 200);
-      expect(events).toEqual([expect.objectContaining({ caller: tokenOneLabel, quota })]);
+      expect(events).toEqual([expect.objectContaining({ caller: expectedLabel, quota })]);
       const logs = warn.mock.calls.map(([entry]) =>
         typeof entry === 'string' ? JSON.parse(entry) : entry
       );
