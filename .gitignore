@@ -5,4 +5,5 @@ dist/
 !.env.example
 .dev.vars*
 coverage/
+cpu-report.html
 *.tgz
