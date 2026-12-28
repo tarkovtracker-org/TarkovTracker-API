@@ -712,4 +712,56 @@ describe('api-gateway workerd smoke', () => {
       await Promise.allSettled(followers);
     }
   }, 30_000);
+  it('counts a write whose client disconnects before the response', async () => {
+    if (!harness) throw new Error('Test harness did not start');
+    const requests: OutboundRequest[] = [];
+    const unhandledUrls: string[] = [];
+    const outbound = createOutboundFetchMock(requests, unhandledUrls);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const writeStarted = createCountLatch(1);
+    const accounting: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/rpc/merge_progress_data')) {
+        writeStarted.arrive();
+        await gate;
+      }
+      if (url.endsWith('/rpc/record_api_gateway_accounting')) {
+        const body =
+          input instanceof Request
+            ? await input.clone().text()
+            : await new Response(init?.body).text();
+        accounting.push(JSON.parse(body));
+      }
+      return outbound(input, init);
+    });
+    const controller = new AbortController();
+    const request = harness
+      .getWorker()
+      .fetch('https://api.tarkovtracker.org/progress/level/12', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer SZN_workerd_test', 'User-Agent': 'RuntimeSmoke/1.0' },
+        signal: controller.signal,
+      });
+    const cancellation = request.then(
+      () => 'completed',
+      () => 'aborted'
+    );
+    try {
+      await latchBeforeSettlement(writeStarted.reached, [request]);
+      controller.abort();
+      expect(await cancellation).toBe('aborted');
+      // Give workerd time to see the disconnect while the write is still held upstream.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(accounting).toEqual([]);
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(accounting).toHaveLength(1), 5_000);
+    expect(accounting[0]).toMatchObject({ p_writes: 1, p_kind: 'write', p_outcome: 'counted' });
+    expect(unhandledUrls).toEqual([]);
+  }, 30_000);
 });

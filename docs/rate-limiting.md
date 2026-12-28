@@ -33,9 +33,11 @@ flowchart LR
   `TIER_LIMITS` in `src/limits.ts`, with no Durable Object call or extra request. An admitted
   request counts even when it fails downstream. There is no burst bucket, IP backstop or refund of
   admitted requests; reintroducing any of them is a regression.
-  Accounting runs after the response, so the count trails requests in flight. An account can pass
-  its limit by at most the number of requests it has in flight, a request whose accounting fails is
-  not counted, and one that straddles UTC midnight counts toward the new day.
+  Accounting is written after the response, so the count trails requests that are in flight or whose
+  accounting has not committed. An account at its limit can pass it by that many requests, which only
+  the per-IP abuse gate bounds. The accounting is retained as soon as the token is valid, so a client
+  that disconnects early is still counted. A request whose accounting fails is not counted, and one
+  that straddles UTC midnight counts toward the new day.
 - **Fallback quota.** Only while the v2 function is confirmed missing (`PGRST202`) does the gateway
   make at most one `ApiGatewayRateLimiter` Durable Object call per request, keyed
   `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, automatic expiry. These counters
@@ -88,6 +90,7 @@ Return to `off` to stop new reservations; prior charges can persist until midnig
 | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Abuse gate  | Fails open; logs `abuse_gate_unavailable`.                                                                                 |
 | Daily quota | Decided from the token lookup, which fails closed with 500. |
+| Usage accounting | Preserves the API response, leaves the request out of the daily quota; logs `gateway_accounting_failed` or `gateway_accounting_unavailable`. |
 | Fallback quota | Fails open (product entitlement, not a DB-integrity boundary); logs `daily_quota_unavailable`; no `X-RateLimit-*` headers. |
 | Account history | Preserves the API response and logs an activity write failure. |
 
@@ -108,6 +111,7 @@ filter to the `api-gateway` service, and use **Count**, sorted descending:
 | Daily quota denials by user and token | `event` equals `daily_quota_429`                                          | `user_id`, `token_id` |
 | Abuse-gate denials by hashed IP       | `event` equals `abuse_gate_429`; `ip_hash` matches Regex `^[0-9a-f]{16}$` | `ip_hash`             |
 | Daily quota service failures          | `event` equals `daily_quota_unavailable`                                  | `reason`              |
+| Requests left out of the daily quota  | message contains `gateway_accounting_`                                    | message               |
 | Abuse-gate service failures           | `event` equals `abuse_gate_unavailable`                                   | `reason`              |
 
 Use an unfiltered event count for the same Worker and time window to confirm logs are available.

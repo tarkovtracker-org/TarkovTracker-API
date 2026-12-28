@@ -45,6 +45,7 @@ type RouteContext = {
   apiPath: string;
   rlHeaders?: Record<string, string>;
   validated?: { userId: string; tokenId: string };
+  onValidated: () => void;
   env: Env;
   origin?: string;
   rawToken: string;
@@ -126,6 +127,7 @@ async function authorize(
     action,
     onValidated: ({ user_id, token_id }) => {
       context.validated = { userId: user_id, tokenId: token_id };
+      context.onValidated();
     },
     env: context.env,
     envOrigin: context.origin,
@@ -441,39 +443,41 @@ export async function handleGatewayRequest(
   }
   const rawToken = extractBearerToken(request.headers.get('Authorization'));
   if (!rawToken) return errorResponse('Unauthorized', 401, origin, reqOrigin);
-  const context: RouteContext = {
-    apiPath,
-    env,
-    origin,
-    rawToken,
-    reqOrigin,
-    request,
-  };
-  const result = await dispatchAuthenticated(context);
-  if (context.validated) {
-    const activity = recordAccounting(
-      env,
-      context.validated,
-      context.activity,
-      result.status,
-      inboundUserAgent,
-      rawToken,
-      reqOrigin
-    );
-    if (ctx) {
-      ctx.waitUntil(activity);
-      const attribution =
+  const account = async (result: Response): Promise<void> => {
+    if (!context.validated) return;
+    await Promise.all([
+      recordAccounting(
+        env,
+        context.validated,
+        context.activity,
+        result.status,
+        inboundUserAgent,
+        rawToken,
+        reqOrigin
+      ),
+      ctx &&
         context.activity &&
         recordProgressCpuAttribution(
           env.PROGRESS_CPU_ATTRIBUTION_SECRET,
           context.activity,
           result.status
-        );
-      if (attribution) ctx.waitUntil(attribution);
-    } else {
-      await activity;
-    }
-  }
+        ),
+    ]);
+  };
+  const context: RouteContext = {
+    apiPath,
+    env,
+    // The daily quota counts only what accounting writes, and the runtime cancels unregistered work
+    // when a client disconnects. Retain a validated request from here, before its response exists.
+    onValidated: () => ctx?.waitUntil(work.then(account)),
+    origin,
+    rawToken,
+    reqOrigin,
+    request,
+  };
+  const work = dispatchAuthenticated(context);
+  const result = await work;
+  if (!ctx) await account(result);
   return result;
 }
 async function dispatchAuthenticated(context: RouteContext): Promise<Response> {

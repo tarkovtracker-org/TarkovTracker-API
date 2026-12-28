@@ -72,7 +72,9 @@ The Tracker quest availability lookup has a 2-second deadline, including the res
    version and does not identify the build.
 2. Smoke test `https://api.tarkovtracker.org/health` (200), an authenticated `GET /progress`
    with a test token, and a normal `https://tarkovtracker.org` page (Pages shares the DO).
-3. Watch Workers Logs for `daily_quota_unavailable`, `abuse_gate_unavailable` and 5xx spikes.
+3. Watch Workers Logs for `gateway_accounting_failed` and `gateway_accounting_unavailable` (those
+   requests are missing from the daily quota), `daily_quota_unavailable`, `abuse_gate_unavailable`
+   and 5xx spikes.
 
 ## Progress CPU attribution (preview candidate)
 

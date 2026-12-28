@@ -64,6 +64,48 @@ describe('token lifetime accounting', () => {
       await Promise.all(pending);
     }
   });
+  it('retains a validated request before its response, so a disconnect cannot skip the count', async () => {
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const { ctx, pending, fetchMock } = setup(async () => new Response(null, { status: 204 }), undefined, {
+      ...row,
+      ...usageToday(),
+      permissions: ['WP'],
+    });
+    const upstream = fetchMock.getMockImplementation()!;
+    let writing!: () => void;
+    const started = new Promise<void>((resolve) => {
+      writing = resolve;
+    });
+    fetchMock.mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/rpc/merge_progress_data')) return upstream(input, init);
+      writing();
+      return gate;
+    });
+    const response = worker.fetch(
+      new Request('https://api.tarkovtracker.org/progress/level/12', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer PVP_private-token', 'User-Agent': 'TokenUsage/1.0' },
+      }),
+      env,
+      ctx as unknown as ExecutionContext
+    );
+    const accounted = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/rpc/record_api_gateway_accounting'));
+    try {
+      await started;
+      expect(pending).toHaveLength(1);
+      expect(accounted()).toHaveLength(0);
+    } finally {
+      release(new Response('1'));
+      await Promise.all(pending);
+    }
+    expect(accounted()).toHaveLength(1);
+    expect(JSON.parse(String(accounted()[0]![1]!.body))).toMatchObject({ p_writes: 1, p_status: 200 });
+    expect((await response).status).toBe(200);
+  });
   it('does not count a request denied by the pre-auth abuse gate', async () => {
     const { ctx, fetchMock } = setup(async () => json(null));
     const response = await worker.fetch(

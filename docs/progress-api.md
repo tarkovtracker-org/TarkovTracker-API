@@ -133,7 +133,8 @@ sequenceDiagram
    `Vary: Accept-Encoding, Authorization, Origin`. Bodies ≥1 KiB are gzipped when the client
    accepts gzip; an explicit `gzip;q=0` is honored as a rejection, `identity;q=0` bypasses the
    size threshold, and a client that refuses every available coding gets `406`.
-8. **Usage accounting.** One `waitUntil` retains `record_api_gateway_accounting` after dispatch.
+8. **Usage accounting.** One `waitUntil`, registered once the token is valid, retains the request
+   and then `record_api_gateway_accounting`, so a client disconnect cannot skip the count.
    Lifetime usage, daily counters and final-status activity commit or roll back together. If no
    quota decision was reached, only lifetime usage is sent. The daily quota
    reads these counters on the next request.
