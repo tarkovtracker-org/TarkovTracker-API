@@ -310,6 +310,14 @@ Only HTTP 400/404 with `PGRST202` permits the legacy two-read path; it is not a 
 Other RPC failures and malformed results fail authentication with 500. Monitor auth errors and
 latency without recording bearer tokens, hashes, keys or response bodies.
 
+`authenticate_api_token_v2(p_token_hash text) returns jsonb` adds the account's usage in the current
+UTC day and moves the daily quota from the Durable Object to `api_usage_daily`. Follow the same order:
+Tracker migration `20261228060000_authenticate_api_token_v2.sql` first, then the approved Worker.
+Verify that `X-RateLimit-Remaining` falls between two reads a few seconds apart, and that the
+Durable Object requests of `api-gateway` drop to the Pages limiter's traffic. Roll back the Worker
+first and keep the v1 RPC. The Durable Object counters do not include usage admitted through v2, so
+on the day of a rollback an account can use up to one more daily quota.
+
 ## Conditional solo progress rollout
 
 The production Worker enables `PROGRESS_READ_REVISION_ENABLED` after verifying TarkovTracker's

@@ -3,7 +3,7 @@ import worker, { ApiGatewayRateLimiter, type RateLimitState } from '../index';
 import { rateLimit } from '../rateLimiter';
 import { clearDailyDenials, dailyQuota } from '../authentication';
 import { isKnownTier, TIER_LIMITS, UPGRADE_URL, type ApiTier } from '../limits';
-import { authResult, tokenRow } from './auth-fixture';
+import { authResult, tokenRow, usageToday } from './auth-fixture';
 import type { Env } from '../types';
 const DAY_MS = 86400000;
 const makeState = () => {
@@ -64,16 +64,24 @@ const makeFetchMock = ({
   rpcCalls,
   activityCalls,
   activityStatus = 204,
+  usage,
 }: {
   userId: string;
   tier?: ApiTier;
   rpcCalls?: Array<Record<string, unknown>>;
   activityCalls?: Array<Record<string, unknown>>;
   activityStatus?: number;
+  /** Omitted while v2 is not deployed: the v1 lookup leaves the quota to the Durable Object. */
+  usage?: Record<string, unknown>;
 }) =>
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/rest/v1/rpc/authenticate_api_token_v2')) {
+      return usage
+        ? jsonResponse({ ...authResult, user_id: userId, permissions: ['GP', 'WP'], tier, ...usage })
+        : jsonResponse({ code: 'PGRST202' }, 404);
+    }
     if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) {
       return jsonResponse({ ...authResult, user_id: userId, permissions: ['GP', 'WP'], tier });
     }
@@ -674,6 +682,7 @@ describe('daily quota and abuse gate', () => {
     const userId = `legacy-${status}`;
     const fetchMock = makeFetchMock({ userId });
     fetchMock.mockResolvedValueOnce(jsonResponse({ code: 'PGRST202' }, status))
+      .mockResolvedValueOnce(jsonResponse({ code: 'PGRST202' }, status))
       .mockResolvedValueOnce(jsonResponse([{ ...tokenRow, user_id: userId }]))
       .mockResolvedValueOnce(jsonResponse([{ tier: 'timmy', status: 'active' }]));
     vi.stubGlobal('fetch', fetchMock);
@@ -683,7 +692,9 @@ describe('daily quota and abuse gate', () => {
     );
     expect(res.status).toBe(200);
     expect(res.headers.get('X-RateLimit-Limit')).toBe(String(TIER_LIMITS.timmy.readsPerDay));
-    const [auth, lookup, entitlement, ...afterDispatch] = fetchMock.mock.calls;
+    const [withUsage, auth, lookup, entitlement, ...afterDispatch] = fetchMock.mock.calls;
+    expect(String(withUsage[0])).toMatch(/\/rpc\/authenticate_api_token_v2$/);
+    expect(withUsage[1]?.body).toBe(auth[1]?.body);
     expect(String(auth[0])).toMatch(/\/rpc\/authenticate_api_token$/);
     const hash = JSON.parse(String(auth[1]?.body)).p_token_hash;
     const legacyUrl = new URL(String(lookup[0]));
@@ -806,6 +817,60 @@ describe('daily quota and abuse gate', () => {
     vi.stubGlobal('fetch', makeFetchMock({ userId, rpcCalls, tier: 'chad' }));
     expect((await request()).status).toBe(200);
     expect(calls).toHaveLength(2);
+  });
+  it.each([
+    { tier: 'free', used: 0, status: 200, remaining: 999 },
+    { tier: 'free', used: 999, status: 200, remaining: 0 },
+    { tier: 'free', used: 1000, status: 429, remaining: 0 },
+    { tier: 'free', used: 1001, status: 429, remaining: 0 },
+    { tier: 'chad', used: 1000, status: 200, remaining: 3999 },
+  ] as const)('decides $tier reads from $used recorded today without a DO call', async (testCase) => {
+    const { tier, used, status, remaining } = testCase;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Date, 'now').mockReturnValue(midnight - 90_000);
+    const calls: LimiterCall[] = [];
+    const rpcCalls: Array<Record<string, unknown>> = [];
+    const env = quotaEnvironment(false, midnight);
+    env.API_GATEWAY_LIMITER = makeCapturingLimiter(calls, () => {
+      throw new Error('Unexpected limiter call');
+    });
+    // Exhausted writes must not affect reads.
+    vi.stubGlobal('fetch', makeFetchMock({ userId: 'user', tier, rpcCalls, usage: usageToday(used, 9999) }));
+    const response = await worker.fetch(
+      buildRequest('/token', { headers: { Authorization: 'Bearer PVP_abc123' } }),
+      env
+    );
+    expect(response.status).toBe(status);
+    expect(response.headers.get('X-RateLimit-Limit')).toBe(String(TIER_LIMITS[tier].readsPerDay));
+    expect(response.headers.get('X-RateLimit-Remaining')).toBe(String(remaining));
+    expect(response.headers.get('X-RateLimit-Reset')).toBe(String(midnight / 1000));
+    expect(response.headers.get('Retry-After')).toBe(status === 429 ? '90' : null);
+    if (status === 429) {
+      expect(await response.json()).toMatchObject({ error: expect.stringContaining(UPGRADE_URL) });
+    }
+    await flushAsync();
+    expect(rpcCalls).toMatchObject([
+      status === 429 ? { p_reads: 0, p_throttled: 1 } : { p_reads: 1, p_throttled: 0 },
+    ]);
+    expect(calls).toHaveLength(0);
+  });
+  it('decides writes from the writes recorded today', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const write = (daily_writes: number) => {
+      vi.stubGlobal('fetch', makeFetchMock({ userId: 'user', usage: usageToday(9999, daily_writes) }));
+      return worker.fetch(
+        buildRequest('/progress/level/0', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer PVP_abc123' },
+        }),
+        quotaEnvironment(false, midnight)
+      );
+    };
+    const admitted = await write(99);
+    expect(admitted.status).toBe(400); // Admitted, then rejected as an invalid level.
+    expect(admitted.headers.get('X-RateLimit-Limit')).toBe('100');
+    expect(admitted.headers.get('X-RateLimit-Remaining')).toBe('0');
+    expect((await write(100)).status).toBe(429);
   });
   it('returns an upgrade message when a free user exhausts the daily quota', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -3,7 +3,7 @@
 Summary, flow, files and invariants for the public progress API. Client-facing behavior:
 [api.md](./api.md).
 
-Daily read leasing is disabled by default. Shadow mode makes real single-unit decisions.
+Daily read leasing is disabled by default and applies only to the fallback quota. Shadow mode makes real single-unit decisions.
 If separately enabled, local reads spend previously persisted reservations; remaining headers
 include the local unspent balance but cannot account for concurrent activity elsewhere. Lost
 reservations can exhaust quotas earlier. Writes never lease. See [rate limiting](rate-limiting.md).
@@ -24,7 +24,6 @@ sequenceDiagram
   participant C as Client (Bearer token)
   participant W as api-gateway Worker
   participant AG as IP abuse gate (CF RateLimit binding)
-  participant DO as ApiGatewayRateLimiter DO (daily quota)
   participant SB as Supabase
   participant TD as json.tarkov.dev (1h memory cache)
   participant T as TarkovTracker availability
@@ -34,13 +33,10 @@ sequenceDiagram
   alt abuse gate denies
     W-->>C: 429 + Retry-After (pre-auth, no X-RateLimit-*)
   end
-  W->>SB: authenticate_api_token (SHA-256 hash)
-  SB-->>W: Token fields and effective tier, or null
+  W->>SB: authenticate_api_token_v2 (SHA-256 hash)
+  SB-->>W: Token fields, effective tier and today's usage, or null
   W->>W: Check mode, active flag, expiry and permission
-  W->>DO: daily-read:{user_id} (utc-day anchor, automatic expiry)
-  alt DO unavailable
-    W-->>C: 200 or 304 (fail open, no X-RateLimit-* headers)
-  else daily quota denied
+  alt today's reads reached the tier limit
     W-->>C: 429 + Retry-After + X-RateLimit-*
   end
   W->>SB: user_game_mode_progress select (token mode + active season)
@@ -72,13 +68,13 @@ sequenceDiagram
    on `CF-Connecting-IP` and shields the `api_tokens` lookup from token-rotation floods. It is
    infrastructure protection, not a customer quota, and fails open on binding errors.
 3. **Token auth.** After checking the prefix, `src/auth.ts` hashes the bearer token and
-   `src/services/api-token.ts` posts only the SHA-256 hex digest as `p_token_hash` to the
-   service-only `authenticate_api_token` RPC. No token lookup is cached. A scalar JSON `null`
-   means no match (401); a match contains the ten selected token fields (no hash) and the
-   effective tier. The Worker checks mode, active flag, expiry and permission (`GP`/`TP`/`WP`)
+   `src/services/api-token-v2.ts` posts only the SHA-256 hex digest as `p_token_hash` to the
+   service-only `authenticate_api_token_v2` RPC. No token lookup is cached. A scalar JSON `null`
+   means no match (401); a match contains the ten selected token fields (no hash), the
+   effective tier and the account's usage in the current UTC day. The Worker checks mode, active flag, expiry and permission (`GP`/`TP`/`WP`)
    before accounting. The tier is separate from the token and never added to `/token`.
-   Only HTTP 400 or 404 with `PGRST202` in a bounded JSON error body permits the old
-   `api_tokens` lookup. Other failures, including invalid results, return 500 without retry.
+   Only HTTP 400 or 404 with `PGRST202` in a bounded JSON error body permits the v1
+   `authenticate_api_token` RPC, and only the same answer from v1 permits the old `api_tokens` lookup. Other failures, including invalid results, return 500 without retry.
    Validation marks the token for lifetime accounting after dispatch, even when later throttled
    or rejected by input validation. Invalid, inactive,
    expired, mode-mismatched, or permission-denied tokens do not count. Calls without a Worker
@@ -88,11 +84,10 @@ sequenceDiagram
 4. **Tier + daily quota.** Quota and usage accounting use the RPC tier directly, including
    `free`. Only after a successful legacy token check does `resolveTier` read
    `public.supporter_entitlements` (falling back to `public.supporters` only when that view is
-   missing; cached up to 60s). At most one `ApiGatewayRateLimiter` Durable Object call
-   (`daily-{kind}:{user_id}`, UTC-day anchor, automatic expiry) admits or denies the request.
-   An isolate may reuse a confirmed exhausted quota until reset at
-   the same or a lower limit, without another call. The quota counts admitted requests — downstream Supabase failures
-   do not trigger refunds. The daily quota fails open on DO unavailability.
+   missing; cached up to 60s). The usage returned with the token decides the daily quota without
+   another call. It counts admitted requests — downstream Supabase failures do not trigger refunds.
+   Without v2, at most one `ApiGatewayRateLimiter` Durable Object call decides it instead and fails
+   open when unavailable. See [rate limiting](rate-limiting.md#controls).
 5. **Data fetch.** `src/handlers/progress.ts` selects the token mode's
    `progress_data` from `user_game_mode_progress` using the mode's season number, selects only
    account-wide `game_edition` from `user_progress`, resolves a display-name fallback from Supabase
@@ -140,7 +135,8 @@ sequenceDiagram
    size threshold, and a client that refuses every available coding gets `406`.
 8. **Usage accounting.** One `waitUntil` retains `record_api_gateway_accounting` after dispatch.
    Lifetime usage, daily counters and final-status activity commit or roll back together. If no
-   quota decision was reached, only lifetime usage is sent. This does not change DO enforcement.
+   quota decision was reached, only lifetime usage is sent. The daily quota
+   reads these counters on the next request.
    Only HTTP 400/404 with bounded PostgREST code `PGRST202` permits legacy accounting calls.
    Each request has a three-second deadline. Never replay ambiguous writes. Legacy `record_api_usage`
    retains its six-argument fallback; a missing legacy `increment_token_usage` (404/PGRST202)
@@ -253,9 +249,10 @@ are retained.
   alternative entry points. Completed tasks stop propagation; failed tasks still invalidate strict
   dependents, but not dependents whose requirements accept failure. Faction mismatch alone does
   not cascade.
-- A request makes at most one Durable Object call (the daily quota). There is no burst bucket, no
+- A request makes no Durable Object call, or at most one (the fallback quota) while
+  `authenticate_api_token_v2` is missing. There is no burst bucket, no
   IP backstop bucket, and no refund reconciliation; reintroducing any of those is a regression.
-- The daily quota fails open on DO unavailability (logs `daily_quota_unavailable`); the pre-auth
+- The fallback quota fails open on DO unavailability (logs `daily_quota_unavailable`); the pre-auth
   abuse gate fails open on binding errors (logs `abuse_gate_unavailable`). Neither is recorded as a
   throttle in `api_usage_daily`.
 - The daily quota counts admitted requests, not successful responses. A Supabase 500 after

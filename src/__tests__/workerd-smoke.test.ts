@@ -3,9 +3,10 @@ import { emptyTaskIdAliases } from '@tarkovtracker/progress-contracts/taskIdAlia
 import { fileURLToPath, URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHarness, type TestHarness } from 'wrangler';
-import { authResult } from './auth-fixture';
+import { authResult, usageToday } from './auth-fixture';
 const runtimeAuth = {
   ...authResult,
+  ...usageToday(),
   token_id: 'runtime-token',
   user_id: 'runtime-user',
   permissions: ['GP', 'WP'],
@@ -64,7 +65,7 @@ const createOutboundFetchMock = (
     const url = new URL(requestUrl(input));
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     requests.push({ method, url: url.toString() });
-    if (method === 'POST' && url.pathname === '/project/rest/v1/rpc/authenticate_api_token') {
+    if (method === 'POST' && url.pathname === '/project/rest/v1/rpc/authenticate_api_token_v2') {
       return jsonResponse(runtimeAuth);
     }
     if (url.pathname === '/project/rest/v1/rpc/increment_token_usage') {
@@ -165,7 +166,7 @@ describe('api-gateway workerd smoke', () => {
     const outbound = createOutboundFetchMock(requests, unhandled);
     let lookups = 0;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (requestUrl(input) === `${SUPABASE_URL}/rest/v1/rpc/authenticate_api_token`) {
+      if (requestUrl(input) === `${SUPABASE_URL}/rest/v1/rpc/authenticate_api_token_v2`) {
         lookups++;
         return jsonResponse({ ...runtimeAuth, game_mode: mode, tier: 'chad', is_active: lookups === 1 });
       }
@@ -448,8 +449,12 @@ describe('api-gateway workerd smoke', () => {
     let level = 7;
     let edition = 1;
     let revision = 'first';
+    let lookups = 0;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(input);
+      if (url.endsWith('/rpc/authenticate_api_token_v2')) {
+        return jsonResponse({ ...runtimeAuth, daily_reads: lookups++ });
+      }
       if (url.endsWith('/rpc/read_api_progress_v2') || url.endsWith('/rpc/record_api_gateway_accounting')) {
         const body = input instanceof Request
           ? await input.clone().text()
