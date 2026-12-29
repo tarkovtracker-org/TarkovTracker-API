@@ -23,7 +23,7 @@ describe('authoritative task identity manifests', () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it('caches validated data, keeps modes isolated and revalidates after one minute', async () => {
+  it('caches validated data, keeps modes isolated and revalidates after ten minutes', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async () => Response.json(fixture));
     vi.stubGlobal('fetch', fetchMock);
@@ -32,7 +32,10 @@ describe('authoritative task identity manifests', () => {
     expect(await getTaskIdAliases(env, 'pve')).toEqual(fixture.modes.pve);
     expect(await getTaskIdAliases(env, 'seasonal')).toEqual(fixture.modes['pvp-season']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(60_001);
+    vi.advanceTimersByTime(599_999);
+    expect(await getTaskIdAliases(env, 'pvp')).toEqual(fixture.modes.regular);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(2);
     fetchMock.mockImplementationOnce(async () => new Response('unavailable', { status: 503 }));
     await expect(getTaskIdAliases(env, 'pvp')).rejects.toThrow('unavailable');
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -64,7 +67,7 @@ describe('authoritative task identity manifests', () => {
     expect(Object.isFrozen(first.tasks)).toBe(true);
     expect(Object.isFrozen(first.objectives)).toBe(true);
     expect(Object.values(first.objectives).every(Object.isFrozen)).toBe(true);
-    vi.setSystemTime(Date.now() + 60_001);
+    vi.setSystemTime(Date.now() + 600_001);
     const [refreshed, peer, refreshedSeasonal] = await getConcurrently();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(refreshed).toBe(first);
@@ -83,7 +86,7 @@ describe('authoritative task identity manifests', () => {
     const { getTaskIdAliases } = await import('../services/task-id-aliases');
     const first = await getTaskIdAliases(env, 'pvp');
     const seasonal = await getTaskIdAliases(env, 'seasonal');
-    vi.setSystemTime(Date.now() + 60_001);
+    vi.setSystemTime(Date.now() + 600_001);
     const next = await getTaskIdAliases(env, 'pvp');
     expect(next).not.toBe(first);
     expect(next).toEqual(changed.modes.regular);

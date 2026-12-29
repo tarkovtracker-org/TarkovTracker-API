@@ -345,7 +345,8 @@ consumers. Check the live RPC and its permissions before enabling the flag in an
 
 Start with an empty ledger and smoke-test authenticated progress reads on the active Worker. In a
 coordinated cutover, deploy the forward SQL manifest migration, publish the matching overlay and
-catalog definitions, and refresh metadata caches. Verify the exact ledger in all three modes,
+catalog definitions, and refresh metadata caches. Worker isolates cache the manifest for ten
+minutes, so wait that long after the migration. Verify the exact ledger in all three modes,
 then check a retired-ID write and a fresh canonical read. Keep every activated alias permanently.
 If recovery is needed, disable new writes and restore a compatible consumer. The rollout requires
 no bulk rewrite. See [Tracker #1302](https://github.com/tarkovtracker-org/TarkovTracker/issues/1302)

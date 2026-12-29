@@ -12,7 +12,9 @@ import { waitUntil } from 'cloudflare:workers';
 import type { Env, GameMode } from '../types';
 import { fetchSupabase, requireSupabaseOk } from './supabase';
 const MAX_MANIFEST_BYTES = 256 * 1024;
-const CACHE_MS = 60_000;
+// Mappings change only through a reviewed migration, and the database reconciles every write with its
+// own ledger, so a short delay before an isolate sees a new mapping cannot corrupt saved progress.
+const CACHE_MS = 10 * 60_000;
 const MAX_CACHED_SOURCES = 4;
 const disabledAliases = freezeManifest(emptyTaskIdAliases());
 const cachedManifests = new Map<string, { expiresAt: number; value: TaskIdAliases }>();
