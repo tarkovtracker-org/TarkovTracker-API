@@ -88,6 +88,8 @@ async function fetchManifest(env: Env): Promise<TaskIdAliases> {
   return readManifest(response);
 }
 function refreshManifest(env: Env, source: string): Promise<TaskIdAliases> {
+  // Measured from the start, so a read that spans a migration cannot outlast the rollout wait.
+  const expiresAt = Date.now() + CACHE_MS;
   const pending = fetchManifest(env)
     .then((manifest) => {
       const previous = cachedManifests.get(source)?.value;
@@ -97,7 +99,7 @@ function refreshManifest(env: Env, source: string): Promise<TaskIdAliases> {
         const oldest = cachedManifests.keys().next().value;
         if (oldest !== undefined) cachedManifests.delete(oldest);
       }
-      cachedManifests.set(source, { expiresAt: Date.now() + CACHE_MS, value });
+      cachedManifests.set(source, { expiresAt, value });
       return value;
     })
     .finally(() => refreshes.delete(source));
