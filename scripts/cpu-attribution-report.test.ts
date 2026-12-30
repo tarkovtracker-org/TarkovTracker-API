@@ -9,6 +9,10 @@ const fixture = fileURLToPath(new URL('./fixtures/cpu-attribution.example.json',
 function input() {
   return JSON.parse(readFileSync(fixture, 'utf8'));
 }
+const aggregate = {
+  route: '/progress', coverage: 'sampled', requests: 100, cpuSamples: 50, cpuMs: 20,
+  unchanged: 10, throttled: 2, serverErrors: 1, edgeCacheHits: null, responseBytes: null,
+};
 function run(change: (data: ReturnType<typeof input>) => void = () => {}) {
   const directory = mkdtempSync(join(tmpdir(), 'cpu-report-test-'));
   try {
@@ -22,8 +26,38 @@ function run(change: (data: ReturnType<typeof input>) => void = () => {}) {
   }
 }
 describe('CPU attribution report CLI', () => {
+  it('shows aggregate-only coverage and uses the count of invocations with CPU', () => {
+    const result = run((data) => {
+      data.invocations = null;
+      data.callerEvents = null;
+      data.routeAggregates = [aggregate, {
+        ...aggregate, route: '/team/progress', coverage: 'complete', requests: 0, cpuSamples: 0,
+        cpuMs: 0, unchanged: 0, throttled: 0, serverErrors: 0,
+      }];
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('CPU ms / 1,000 CPU samples');
+    expect(result.stdout).toContain('/progress</th><td>sampled</td><td>100</td><td>50</td><td>20</td><td>400</td><td>10</td>');
+    expect(result.stdout).toContain('/team/progress</th><td>complete</td><td>0</td><td>0</td><td>0</td><td>Not available</td>');
+    expect(result.stdout).not.toMatch(/NaN|Infinity|key_000/);
+  });
+  it('rejects incompatible aggregates and unexpected identifiers', () => {
+    const cases = [
+      [{ ...aggregate, cpuSamples: 101 }, 'cpuSamples exceeds requests'],
+      [{ ...aggregate, cpuMs: null }, 'inconsistent CPU totals and sample size'],
+      [{ ...aggregate, unchanged: 100 }, 'overlapping status counts'],
+      [{ ...aggregate, rawIp: 'never-print-this-value' }, 'unexpected fields'],
+    ] as const;
+    for (const [row, error] of cases) {
+      const result = run((data) => { data.routeAggregates = [row]; });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(error);
+      expect(result.stderr).not.toContain('never-print-this-value');
+      expect(result.stdout).toBe('');
+    }
+  });
   it('reconciles complete services only and joins measured invocation CPU once', () => {
-    const result = run();
+    const result = run((data) => { delete data.routeAggregates; });
     expect(result.status).toBe(0);
     expect(result.stderr).toBe('');
     expect(result.stdout).toContain('1,400 ms');
