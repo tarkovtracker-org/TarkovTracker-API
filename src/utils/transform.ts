@@ -1,5 +1,5 @@
+import { getDefaultDisplayName, sanitizeDisplayName } from '@tarkovtracker/progress-contracts/displayName';
 import { computeInvalidProgress } from '@tarkovtracker/progress-contracts/progressInvalidation';
-import { resolveDisplayName } from './display-name';
 import { getTaskCatalogInvalidator } from './task-catalog';
 import type {
   GameMode,
@@ -164,7 +164,8 @@ export function transformProgress(
     parts.set(id, entry);
   }
   applyHideoutAutoComplete(modules, parts, hideoutStations, gameEdition);
-  const displayName = resolveDisplayName(progressData?.displayName, gameMode, userId);
+  const displayName =
+    sanitizeDisplayName(progressData?.displayName) ?? getDefaultDisplayName(gameMode, userId);
   return {
     tasksProgress,
     taskObjectivesProgress,

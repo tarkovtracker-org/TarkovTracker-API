@@ -45,7 +45,7 @@ Never commit values.
 `SUPABASE_URL` must use HTTPS and contain no URL credentials. The gateway preserves its path
 prefix, discards query strings and fragments from the configured URL, and never follows upstream
 redirects. Required Supabase requests, including token authentication, have a 10-second deadline.
-Optional accounting, legacy tier and display-name requests retain their 3-second deadlines, and
+Optional accounting and legacy tier requests retain their 3-second deadlines, and
 alias-manifest reads retain 5 seconds.
 The Tracker quest availability lookup has a 2-second deadline, including the response body.
 

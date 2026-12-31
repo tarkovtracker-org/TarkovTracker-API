@@ -95,10 +95,8 @@ sequenceDiagram
    do not trigger refunds. The daily quota fails open on DO unavailability.
 5. **Data fetch.** `src/handlers/progress.ts` selects the token mode's
    `progress_data` from `user_game_mode_progress` using the mode's season number, selects only
-   account-wide `game_edition` from `user_progress`, resolves a display-name fallback from Supabase
-   Auth (24h cache). This optional lookup uses the existing three-second Supabase request
-   deadline, including body parsing; a timeout preserves the user-ID display fallback and is
-   not cached. It loads matching tasks/hideout metadata from `json.tarkov.dev` via
+   account-wide `game_edition` from `user_progress`, and returns the saved display name when it
+   follows the rule or a generated one otherwise. It loads matching tasks/hideout metadata from `json.tarkov.dev` via
    `src/services/tarkov.ts` (1h memory cache). New isolates first try a versioned, per-colo
    Cache API snapshot of the normalized public tasks/hideout data. A snapshot retains its
    original absolute expiry; restoring it never extends the one-hour freshness window.
@@ -167,7 +165,8 @@ sequenceDiagram
   shared by invalidation, app task actions, failed-state repair, and the Worker
 - `@tarkovtracker/progress-contracts/taskTransitions` — runtime-independent requested task-state writes
   used by Worker task writes
-- `src/utils/display-name.ts` — display-name rule and generated name for a player without a chosen one
+- `@tarkovtracker/progress-contracts/displayName` — runtime-independent display-name rule and the
+  generated name for a player without a chosen one
 - `src/services/read-api-team-progress.ts` — validated team snapshot and missing-RPC detection
 - [rate-limiting.md](./rate-limiting.md), [api.md](./api.md) — ownership map and client-facing docs
 
