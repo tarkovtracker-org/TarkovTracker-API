@@ -7,11 +7,9 @@ import { requestAvailability } from '../services/map-availability';
 import { readApiProgress } from '../services/read-api-progress';
 import { getTaskIdAliases } from '../services/task-id-aliases';
 import { getHideoutStations, getTasks } from '../services/tarkov';
-import { getUserDisplayName } from '../utils/user-display-name';
 import type { ApiToken, Env } from '../types';
 vi.mock('../services/task-id-aliases', () => ({ getTaskIdAliases: vi.fn() }));
 vi.mock('../services/tarkov', () => ({ getTasks: vi.fn(), getHideoutStations: vi.fn() }));
-vi.mock('../utils/user-display-name', () => ({ getUserDisplayName: vi.fn() }));
 const env: Env = {
   API_GATEWAY_LIMITER: {} as Env['API_GATEWAY_LIMITER'],
   SUPABASE_URL: 'https://revisioned-progress.example',
@@ -49,24 +47,25 @@ describe('revisioned progress validation', () => {
     vi.stubGlobal('fetch', async () => Response.json({ game_edition: edition, unchanged: false }));
     await expect(readApiProgress(env, token.user_id, 'pvp', 0)).rejects.toThrow('Invalid game edition');
   });
-  it('recomputes the ETag when the fallback name or the public input snapshots change', async () => {
+  it('recomputes the ETag when the chosen name or the public input snapshots change', async () => {
     vi.mocked(getTaskIdAliases).mockResolvedValue(emptyTaskIdAliases().modes.regular);
     vi.mocked(getTasks).mockResolvedValue([]);
     vi.mocked(getHideoutStations).mockResolvedValue([]);
-    vi.mocked(getUserDisplayName).mockResolvedValue('Before');
+    let revision = 'before';
+    let displayName: string | undefined;
     const knownRevisions: (string | null)[] = [];
     vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
       expect(input).toBe(`${env.SUPABASE_URL}/rest/v1/rpc/read_api_progress_v2`);
       const { p_known_revision: knownRevision } = JSON.parse(String(init.body));
       knownRevisions.push(knownRevision);
       return Response.json({
-        revision: 'current',
+        revision,
         game_edition: 1,
         tasks_require_trader_levels: true,
-        unchanged: knownRevision === 'current',
-        progress_data: knownRevision === 'current'
+        unchanged: knownRevision === revision,
+        progress_data: knownRevision === revision
           ? null
-          : { level: 10, taskCompletions: { old: { complete: true } } },
+          : { level: 10, displayName, taskCompletions: { old: { complete: true } } },
       });
     });
     const initial = await handleRevisionedGetProgress(env, token, null);
@@ -76,7 +75,8 @@ describe('revisioned progress validation', () => {
         await handleRevisionedGetProgress(env, token, etag)
       );
     expect((await response(initial.etag)).status).toBe(304);
-    vi.mocked(getUserDisplayName).mockResolvedValue('After');
+    revision = 'current';
+    displayName = 'After';
     const renamed = await response(initial.etag);
     expect(renamed.status).toBe(200);
     await expect(renamed.json()).resolves.toMatchObject({ data: { displayName: 'After' } });
@@ -92,7 +92,7 @@ describe('revisioned progress validation', () => {
       data: { tasksProgress: [{ id: 'new', complete: true }] },
     });
     // Identical catalog refreshes still use the normal ETag after a full read.
-    expect(knownRevisions).toEqual([null, 'current', null, null, null, null]);
+    expect(knownRevisions).toEqual([null, 'before', 'before', null, null, null]);
   });
 });
 describe('private projection reuse', () => {

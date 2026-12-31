@@ -26,7 +26,7 @@ describe('transformProgress legacy data', () => {
       hideoutModules: { ...malformed, module: { complete: true } },
       hideoutParts: { ...malformed, part: { complete: true, count: 3 } },
     } as unknown as UserProgressData;
-    expect(transformProgress(progress, 'user-1', 1, [], [])).toMatchObject({
+    expect(transformProgress(progress, 'user-1', 1, [], [], 'pvp')).toMatchObject({
       tasksProgress: [{ id: 'task', complete: true }],
       taskObjectivesProgress: [{ id: 'objective', complete: true, count: 2 }],
       hideoutModulesProgress: [{ id: 'module', complete: true }],
@@ -41,7 +41,7 @@ describe('transformProgress legacy data', () => {
       hideoutModules: [{ complete: true }],
       hideoutParts: [{ complete: true }],
     } as unknown as UserProgressData;
-    expect(transformProgress(progress, 'user-1', 1, [], [])).toMatchObject({
+    expect(transformProgress(progress, 'user-1', 1, [], [], 'pvp')).toMatchObject({
       tasksProgress: [],
       taskObjectivesProgress: [],
       hideoutModulesProgress: [],
@@ -58,7 +58,7 @@ describe('transformProgress invalidation', () => {
     [{ failed: true, active: true }, false],
     [{ complete: true, failed: true, active: true }, false],
   ] as const)('projects explicit acceptance with terminal precedence (%j)', (completion, active) => {
-    const result = transformProgress(baseProgress({ root: completion }), 'user-1', 1, [], []);
+    const result = transformProgress(baseProgress({ root: completion }), 'user-1', 1, [], [], 'pvp');
     const entry = result.tasksProgress[0];
     expect(entry.active).toBe(active);
     expect(Object.hasOwn(entry, 'active')).toBe(active !== undefined);
@@ -67,7 +67,7 @@ describe('transformProgress invalidation', () => {
     const progress = baseProgress({ faction: { active: true } });
     progress.pmcFaction = 'USEC';
     const tasks = [{ id: 'faction', name: 'BEAR only', factionName: 'BEAR', objectives: [] }];
-    expect(transformProgress(progress, 'user-1', 1, tasks, []).tasksProgress).toEqual([
+    expect(transformProgress(progress, 'user-1', 1, tasks, [], 'pvp').tasksProgress).toEqual([
       { id: 'faction', complete: false, invalid: true, active: false },
     ]);
   });
@@ -88,7 +88,7 @@ describe('transformProgress invalidation', () => {
     ];
     const progress = baseProgress({ root: { failed: true }, faction: completion, dependent: completion });
     progress.taskObjectives = { factionObj: { complete: true }, dependentObj: { complete: false } };
-    const result = transformProgress(progress, 'user-1', 1, tasks, []);
+    const result = transformProgress(progress, 'user-1', 1, tasks, [], 'pvp');
     for (const id of ['faction', 'dependent']) {
       expect(entryFor(result.tasksProgress, id)).toEqual({
         id,
@@ -133,7 +133,8 @@ describe('transformProgress invalidation', () => {
       'user-1',
       1,
       tasks,
-      []
+      [],
+      'pvp'
     );
     expect(entryFor(result.tasksProgress, 'chemical4')).toMatchObject({
       complete: false,
@@ -150,7 +151,7 @@ describe('transformProgress invalidation', () => {
     ];
     const progress = baseProgress({ bearOnly: { complete: false } });
     progress.taskObjectives = { bearObj: { complete: false } };
-    const result = transformProgress(progress, 'user-1', 1, tasks, []);
+    const result = transformProgress(progress, 'user-1', 1, tasks, [], 'pvp');
     expect(entryFor(result.tasksProgress, 'bearOnly')?.invalid).toBe(true);
     expect(entryFor(result.taskObjectivesProgress, 'bearObj')?.invalid).toBe(true);
   });
@@ -164,7 +165,7 @@ describe('transformProgress trader standing', () => {
       [PRAPOR_ID]: { level: 4, reputation: 0.52 },
       [SECOND_TRADER_ID]: { level: 2, reputation: -0.1 },
     };
-    expect(transformProgress(progress, 'user-1', 1, [], []).tradersProgress).toEqual([
+    expect(transformProgress(progress, 'user-1', 1, [], [], 'pvp').tradersProgress).toEqual([
       { id: PRAPOR_ID, level: 4, reputation: 0.52 },
       { id: SECOND_TRADER_ID, level: 2, reputation: -0.1 },
     ]);
@@ -178,7 +179,7 @@ describe('transformProgress trader standing', () => {
       zeroLevel: { level: 0, reputation: Number.POSITIVE_INFINITY },
       stringValues: { level: '4', reputation: '0.3' },
     } as unknown as UserProgressData['traders'];
-    expect(transformProgress(progress, 'user-1', 1, [], []).tradersProgress).toEqual([
+    expect(transformProgress(progress, 'user-1', 1, [], [], 'pvp').tradersProgress).toEqual([
       { id: 'onlyLevel', level: 3, reputation: 0 },
       { id: 'onlyReputation', level: 1, reputation: 0.2 },
       { id: 'fractionalLevel', level: 1, reputation: 0 },
@@ -197,7 +198,8 @@ describe('transformProgress trader standing', () => {
       'user-1',
       1,
       [],
-      []
+      [],
+      'pvp'
     );
     expect(result.tradersProgress).toEqual([]);
   });

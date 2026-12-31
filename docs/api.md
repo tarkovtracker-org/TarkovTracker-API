@@ -52,6 +52,11 @@ Use `userId` to identify the player whose progress you are reading. On `GET /pro
 each `data[].userId` identifies that row's owner. Match it against `meta.self` to find the
 caller's row regardless of ordering. See [response examples](progress-api.md#player-identity).
 
+`displayName` is the name the player chose for that mode: up to 15 letters, digits, `-` or `_`.
+Without a valid one it is generated from the mode and the first six characters of `userId`:
+`PVP-PMC-1a2b3c`, `PVE-PMC-1a2b3c` or `SZN-PMC-1a2b3c`. It never comes from the player's login
+account.
+
 ## Tokens
 
 Tokens are created and revoked in TarkovTracker (Settings → API Tokens) through its `token-create`

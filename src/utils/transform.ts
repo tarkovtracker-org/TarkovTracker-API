@@ -1,6 +1,8 @@
 import { computeInvalidProgress } from '@tarkovtracker/progress-contracts/progressInvalidation';
+import { resolveDisplayName } from './display-name';
 import { getTaskCatalogInvalidator } from './task-catalog';
 import type {
+  GameMode,
   UserProgressData,
   UserProgressModeRow,
   TarkovTask,
@@ -94,7 +96,7 @@ export function transformProgress(
   gameEdition: number,
   tasks: TarkovTask[],
   hideoutStations: TarkovHideoutStation[],
-  fallbackDisplayName?: string | null
+  gameMode: GameMode
 ): ProgressResponseData {
   const pmcFaction = progressData?.pmcFaction ?? 'USEC';
   const taskCompletions = isProgressRecord(progressData?.taskCompletions)
@@ -162,12 +164,7 @@ export function transformProgress(
     parts.set(id, entry);
   }
   applyHideoutAutoComplete(modules, parts, hideoutStations, gameEdition);
-  const displayName =
-    (typeof progressData?.displayName === 'string' && progressData.displayName.trim()
-      ? progressData.displayName.trim()
-      : null) ||
-    fallbackDisplayName ||
-    userId.substring(0, 6);
+  const displayName = resolveDisplayName(progressData?.displayName, gameMode, userId);
   return {
     tasksProgress,
     taskObjectivesProgress,
