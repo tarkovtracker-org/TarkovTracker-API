@@ -10,7 +10,6 @@ import type { Env, ApiToken, GameMode, UserProgressModeRow, ProgressResponseData
 import { getGameModeSeasonNumber } from '../utils/gameMode';
 import { createMemoryCache } from '../utils/memory-cache';
 import { extractGameModeData, transformProgress } from '../utils/transform';
-import { getUserDisplayName } from '../utils/user-display-name';
 type ProgressRow = Pick<UserProgressModeRow, 'user_id' | 'progress_data'>;
 type EditionRow = Pick<UserProgressModeRow, 'user_id' | 'game_edition'>;
 export interface TeamProgressResponse {
@@ -47,7 +46,7 @@ export async function handleGetTeamProgress(
 ): Promise<ReadRepresentation | UnchangedRead> {
   const self = token.user_id;
   const snapshot = await readApiTeamProgress(env, self, gameMode);
-  const members: (UserProgressModeRow & { fallback_display_name?: string | null })[] =
+  const members: UserProgressModeRow[] =
     snapshot?.members ?? (await readLegacyMembers(env, self, gameMode));
   const [tasks, hideout, aliases] = await Promise.all([
     getTasks(gameMode),
@@ -66,19 +65,11 @@ export async function handleGetTeamProgress(
     inputs.aliases === previous.aliases &&
     etagMatches(ifNoneMatch, previous.etag)
   ) return { payload: null, etag: previous.etag };
-  const data = await Promise.all(
-    members.map(async (row) => {
-      const raw = extractGameModeData(row);
-      const progress = raw && hasMaterializedProgress(raw) ? reconcileTaskIdentities(raw, aliases) : null;
-      // An explicit null from SQL means no fallback name, not an invitation to query Auth.
-      let fallback = row.fallback_display_name;
-      if (fallback === undefined) {
-        const name = progress?.displayName;
-        fallback = (typeof name === 'string' && name.trim()) || (await getUserDisplayName(env, row.user_id));
-      }
-      return transformProgress(progress, row.user_id, row.game_edition ?? 1, tasks, hideout, fallback);
-    })
-  );
+  const data = members.map((row) => {
+    const raw = extractGameModeData(row);
+    const progress = raw && hasMaterializedProgress(raw) ? reconcileTaskIdentities(raw, aliases) : null;
+    return transformProgress(progress, row.user_id, row.game_edition ?? 1, tasks, hideout, gameMode);
+  });
   // Preserve the original solo/team property order: the ETag covers the serialized bytes.
   const result: TeamProgressResponse = {
     data,
