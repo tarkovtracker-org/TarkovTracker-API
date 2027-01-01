@@ -14,11 +14,11 @@ export. Compare rates only within comparable traffic and acquisition methods.
 
 | Surface | Read-only query | Interpretation and gap |
 | --- | --- | --- |
-| Cloudflare Workers Billing | Account → Billing → Usage. Capture Workers Standard requests and CPU ms for the exact window if offered. Record the plan, included allocation and invoice period separately. | Account meters include other workloads. Billing Read was unavailable on the connector. Retain null for a missing daily total. |
-| API Worker | Use GraphQL `workersInvocationsAdaptive` filtered to `api-gateway` for aggregate requests and runtime errors. Use Workers Observability calculations for route HTTP statuses, invocation CPU, and counts with CPU. | Both sources returned aggregates. Observability applied query sampling even with full-rate logging configured. Response statuses exclude invocations that fail before response and may miss assets or cache responses delivered outside the Worker. |
-| Pages | Open production Pages → Functions → Metrics for requests, outcomes, CPU percentiles and duration. Use same-window total CPU only if the service is identifiable in the source and coverage is known. Compare with zone HTTP analytics for aggregate egress and cache status using the Pages host and fixed route groups. | Pages attribution and egress for the window remain unverified. Percentiles cannot recover a sum. Asset cache traffic and Functions invocations have different denominators. |
-| Shared Durable Object | In Durable Objects → namespace Metrics select `ApiGatewayRateLimiter`. In GraphQL, use `durableObjectsInvocationsAdaptiveGroups` for requests, response bytes and wall time, `durableObjectsPeriodicGroups` for activity, and `durableObjectsStorageGroups` for storage. Inspect the schema and available dimensions for alarm invocations and row reads/writes for the same namespace and time window. Check DO billing for requests, GB-s, SQLite rows and stored GB-month. | Requests, response bytes and wall time were available for the shared namespace. The storage dataset returned no stored-bytes row for the checked day. SQLite rows, alarms and GB-s remain unverified. The namespace is shared with Pages, and a namespace total cannot assign traffic to its caller. Wall time and CPU are distinct from billed GB-s. |
-| Supabase | In project Reports → API Gateway, use PostgREST aggregates by allowlisted RPC/REST endpoint, status and response bytes where available. Use organization Usage and the project's Network Traffic report for uncached and cached egress and service totals. In an authorized SQL console, aggregate `api_request_activity` for the window by endpoint, status and quota outcome, excluding any identifiers from the projection. | There was no authorized Supabase connector available here. Activity records cover authenticated requests with best-effort accounting, so they cannot count pre-auth failures, prove cache hits, or identify every upstream call. PostgREST requests indicate workload. Supabase compute and metered transfer are separate. |
+| Cloudflare Workers Billing | Account → Billing → Usage. Capture Workers Standard requests and CPU ms for the exact window if offered. Record the plan, included allocation and invoice period separately. | Account meters include other workloads. This needs Billing Read access. Retain null for a missing daily total. |
+| API Worker | Use GraphQL `workersInvocationsAdaptive` filtered to `api-gateway` for aggregate requests and runtime errors. Use Workers Observability calculations for route HTTP statuses, invocation CPU, and counts with CPU. | Observability can apply query sampling even with full-rate logging configured. Response statuses exclude invocations that fail before response and may miss assets or cache responses delivered outside the Worker. |
+| Pages | Open production Pages → Functions → Metrics for requests, outcomes, CPU percentiles and duration. Use same-window total CPU only if the service is identifiable in the source and coverage is known. Compare with zone HTTP analytics for aggregate egress and cache status using the Pages host and fixed route groups. | Pages attribution and egress need separate verification. Percentiles cannot recover a sum. Asset cache traffic and Functions invocations have different denominators. |
+| Shared Durable Object | In Durable Objects → namespace Metrics select `ApiGatewayRateLimiter`. In GraphQL, use `durableObjectsInvocationsAdaptiveGroups` for requests, response bytes and wall time, `durableObjectsPeriodicGroups` for activity, and `durableObjectsStorageGroups` for storage. Inspect the schema and available dimensions for alarm invocations and row reads/writes for the same namespace and time window. Check DO billing for requests, GB-s, SQLite rows and stored GB-month. | A missing stored-bytes row does not establish zero storage. Verify SQLite rows, alarms and GB-s separately. The namespace is shared with Pages, and a namespace total cannot assign traffic to its caller. Wall time and CPU are distinct from billed GB-s. |
+| Supabase | In project Reports → API Gateway, use PostgREST aggregates by allowlisted RPC/REST endpoint, status and response bytes where available. Use organization Usage and the project's Network Traffic report for uncached and cached egress and service totals. In an authorized SQL console, aggregate `api_request_activity` for the window by endpoint, status and quota outcome, excluding any identifiers from the projection. | Activity records cover authenticated requests with best-effort accounting, so they cannot count pre-auth failures, prove cache hits, or identify every upstream call. PostgREST requests indicate workload. Supabase compute and metered transfer are separate. |
 
 See [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/),
 [Query Builder REST](https://developers.cloudflare.com/workers/observability/query-builder/),
@@ -73,21 +73,18 @@ ORDER BY endpoint, status, outcome;
    1,000 CPU-bearing invocations. Use the matching gateway total in the same query mode
    for rough prioritization. Whole-ms floor and ingestion gaps still apply.
 
-On the checked production version, the #83 optional secret binding was absent and an
-aggregate event-name query returned no events. The Worker had invocation logs enabled and
-configured at full head sampling. The route queries returned adaptive results for both
-progress GET routes. The larger aggregate CPU contributor in the observed window was
-`/progress`; `/team/progress` had a slightly higher estimated CPU per CPU-bearing
-invocation. This establishes a starting point for measurement. Attribution-event coverage
-in production, actual-region overhead, Pages CPU and per-route upstream billing remain open.
+Before reading the results, confirm whether the #83 optional secret binding is present on the
+measured version. Without it, no attribution events exist, whatever the logging sample rate.
+Attribution-event coverage, actual-region overhead, Pages CPU and per-route upstream billing
+are not established by this runbook.
 
 ### Abuse triage
 
 Start with route/time buckets of aggregate 401, 429, 5xx and runtime failures. Query
 the fixed `abuse_gate_429`, `abuse_gate_unavailable`, `daily_quota_429` and
 `daily_quota_unavailable` event types as counts only. Separate status, runtime outcome and
-quota outcome. The existing limiter is per location. NAT, VPNs, shared accounts and retries
-can concentrate legitimate traffic. Neither a high CPU rate nor a 304 is evidence of abuse.
+quota outcome. The IP abuse gate is per location, while the daily quota is one Durable Object per
+account and kind. NAT, VPNs, shared accounts and retries can concentrate legitimate traffic. Neither a high CPU rate nor a 304 is evidence of abuse.
 
 The optional #83 event samples quota-evaluated, authenticated GETs for the two routes at 10%.
 Its denominator is eligible requests, including quota outcomes, with source sampling,
@@ -132,9 +129,11 @@ physical SQLite rows, elapsed alarm cleanup, compressed transport, platform inge
 or Supabase egress. For the current limiter, source and tests establish one storage put per
 admitted quota fetch and a cold state read and alarm setup per fresh object. A future alarm
 invocation and storage billing require a namespace measurement.
+
 ### Local result on the #98 baseline
 
-Three pairs on WSL with Node 24.21 produced identical unit counts in all six arms.
+Three pairs on WSL with Node 24.21 produced identical unit counts in all six arms. Event counts
+and CPU vary between runs because sampling is random.
 
 | Workload | Measured result per arm |
 | --- | --- |

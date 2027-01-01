@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -208,8 +208,12 @@ async function replay(root: string, attribution: boolean) {
       diagnosticEvents: events.length,
       diagnosticEventBytes: events.reduce((sum, { message }) => sum + Buffer.byteLength(message), 0), phases };
   } finally {
-    globalThis.fetch = originalFetch;
-    await harness.close();
+    // Close Workerd first: after a failed phase, in-flight requests must still reach the mock.
+    try {
+      await harness.close();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   }
 }
 const args = process.argv.slice(2);
@@ -217,6 +221,9 @@ if (args.length < 1 || args.length > 2 || !/^[1-5]$/.test(args[1] ?? '3')) {
   throw new Error('Usage: pnpm exec tsx scripts/cost-replay.ts OUTPUT.json [PAIRS=3, range 1–5]');
 }
 const [output, pairs = '3'] = args;
+if (existsSync(output)) throw new Error('Output file already exists: ' + output);
+// Miniflare otherwise downloads request.cf metadata from workers.cloudflare.com.
+process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false';
 const root = await mkdtemp(join(tmpdir(), 'gateway-cost-replay-'));
 try {
   const runs: Awaited<ReturnType<typeof replay>>[] = [];
