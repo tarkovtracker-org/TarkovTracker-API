@@ -49,8 +49,8 @@ function workerdCpuReader(): () => number | null {
 }
 function summarizeSizes(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
-  return { total: values.reduce((a, b) => a + b, 0), p50: sorted[Math.ceil(values.length * 0.5) - 1],
-    p95: sorted[Math.ceil(values.length * 0.95) - 1] };
+  const percentile = (p: number) => sorted.length ? sorted[Math.ceil(sorted.length * p) - 1] : null;
+  return { total: values.reduce((a, b) => a + b, 0), p50: percentile(0.5), p95: percentile(0.95) };
 }
 async function replay(root: string, attribution: boolean) {
   const harness = createTestHarness({ root, workers: [{ config: {

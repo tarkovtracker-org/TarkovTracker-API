@@ -56,7 +56,8 @@ ORDER BY endpoint, status, outcome;
    500–599 using `$workers.event.response.status` with the same route and window filters.
    Query runtime failures separately. If using the REST endpoint, use
    `POST /accounts/{account_id}/workers/observability/telemetry/query` with
-   `view: calculations`, `dry: true`, `ignoreSeries: true`, Unix ms bounds, and explicit filters.
+   an ad-hoc `queryId` (any string), `timeframe: { from, to }` in Unix ms, `view: "calculations"`,
+   `dry: true`, `ignoreSeries: true`, and the filters and calculations inline under `parameters`.
 3. Use observed counts and sums from the same coverage in `routeAggregates` in the
    [example input](../scripts/fixtures/cpu-attribution.example.json). Keep `requests`
    and `cpuSamples` distinct. Omit a route when its request count could not be measured.
