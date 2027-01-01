@@ -64,9 +64,34 @@ function addObservation(totals, cpuMs, event) {
 function rank(items) {
   return [...items].sort((a, b) => b.cpuMs - a.cpuMs || a.name.localeCompare(b.name));
 }
+function readRouteAggregates(rows) {
+  if (rows === null) return null;
+  const seen = new Set();
+  const counters = ['requests', 'cpuSamples', 'cpuMs', 'unchanged', 'throttled', 'serverErrors', 'edgeCacheHits', 'responseBytes'];
+  readRows(rows, ['route', 'coverage', ...counters], 'routeAggregates', (row, path) => {
+    requireValue(routes.has(row.route), path + '.route must be an exact supported route');
+    requireValue(!seen.has(row.route), path + ' duplicates a route');
+    seen.add(row.route);
+    requireValue(['complete', 'sampled', 'unknown'].includes(row.coverage), path + '.coverage is invalid');
+    for (const field of counters) {
+      requireValue(isCpu(row[field]) || (field !== 'requests' && row[field] === null),
+        path + '.' + field + ' must be a non-negative safe integer or unavailable (null for optional metrics)');
+    }
+    for (const field of ['cpuSamples', 'unchanged', 'throttled', 'serverErrors', 'edgeCacheHits']) {
+      requireValue(row[field] === null || row[field] <= row.requests, path + '.' + field + ' exceeds requests');
+    }
+    requireValue((row.cpuSamples === null) === (row.cpuMs === null) &&
+      (row.cpuSamples !== 0 || row.cpuMs === 0), path + ' has inconsistent CPU totals and sample size');
+    requireValue((row.unchanged ?? 0) + (row.throttled ?? 0) + (row.serverErrors ?? 0) <= row.requests,
+      path + ' has overlapping status counts');
+  });
+  return rows;
+}
 function summarize(input) {
-  const { window, accountCpuMs, services, invocations, callerEvents } = readObject(
-    input, ['window', 'accountCpuMs', 'services', 'invocations', 'callerEvents'], 'input'
+  const keys = ['window', 'accountCpuMs', 'services', 'invocations', 'callerEvents'];
+  if (input && Object.hasOwn(input, 'routeAggregates')) keys.push('routeAggregates');
+  const { window, accountCpuMs, services, invocations, callerEvents, routeAggregates = null } = readObject(
+    input, keys, 'input'
   );
   const { start, end } = readObject(window, ['start', 'end'], 'window');
   requireValue(readDay(end) - readDay(start) === DAY_MS, 'window must be one UTC calendar day, ending exclusively at the next midnight (no fractional seconds)');
@@ -121,7 +146,7 @@ function summarize(input) {
     services: rank(byService.values()), routes: rank(byRoute.values()),
     callers: rank(byCaller.values()), totals, eventsWithoutCpu: eventByRequest.size,
     routesAvailable: invocations !== null, callerEventsAvailable: callerEvents !== null,
-    gateway: byService.get('worker:' + GATEWAY),
+    gateway: byService.get('worker:' + GATEWAY), routeAggregates: readRouteAggregates(routeAggregates),
   };
 }
 function escape(value) {
@@ -161,6 +186,14 @@ function card(label, value, note) {
 function excludedCallerEvents(count) {
   return '<p class="muted">Caller events excluded for lack of a matching invocation CPU record: ' + format(count) + '.</p>';
 }
+function aggregateRouteTable(rows) {
+  if (rows === null) return '';
+  return '<h2>Gateway · aggregate GET route metrics</h2><p class="muted">Only supplied routes are shown. Counts are observed in the same scope. CPU is normalized by invocations with CPU, including recorded zeros. A 304 and an edge cache hit are distinct. Bytes reflect the supplied response metric.</p>' +
+    table(['Route', 'Coverage', 'Requests', 'CPU samples', 'CPU (ms)', 'CPU ms / 1,000 CPU samples', '304', '429', '5xx', 'Edge cache hits', 'Response bytes'],
+      rows.map((row) => [row.route, row.coverage, format(row.requests), format(row.cpuSamples), format(row.cpuMs),
+        format(row.cpuSamples ? row.cpuMs / row.cpuSamples * 1000 : null), format(row.unchanged),
+        format(row.throttled), format(row.serverErrors), format(row.edgeCacheHits), format(row.responseBytes)]));
+}
 function render(model) {
   const { start, end, accountCpuMs, observedServiceCpu, completeServiceCpu, services, routes: routeRows, callers, totals, eventsWithoutCpu, routesAvailable, callerEventsAvailable, gateway } = model;
   const gap = accountCpuMs !== null ? accountCpuMs - completeServiceCpu : null;
@@ -193,15 +226,17 @@ function render(model) {
     '</div><h2>Services · observed runtime CPU</h2><p class="muted">Total supplied: ' + format(observedServiceCpu) +
     ' ms. Do not add this table to the account meter. Sampled or unknown coverage is reported as observed, not extrapolated.</p>' +
     table(['Service', 'Kind', 'Observed CPU (ms)', 'Coverage'], services.map((row) => [row.name, row.kind, meter(row.cpuMs, services[0].cpuMs, 'Observed CPU compared with the highest service'), row.coverage])) +
-    '<h2>Gateway · progress routes</h2>' +
+    aggregateRouteTable(model.routeAggregates) +
+    '<h2>Gateway · progress invocation and caller detail</h2>' +
     (routesAvailable
       ? '<p class="muted">' + escape(gatewayNote) + '</p><div class="cards">' +
     card('Observed route CPU', format(totals.cpuMs) + ' ms', format(totals.requests) + ' invocation records across both routes.') +
     (callerEventsAvailable ? card('Joined caller CPU', format(totals.joinedCpuMs) + ' ms', coverage(totals.joined, totals.requests) + ' of observed invocations joined; ' + coverage(totals.joinedCpuMs, totals.cpuMs) + ' of observed CPU.') +
     card('No caller join', format(totals.cpuMs - totals.joinedCpuMs) + ' ms', 'Includes unsampled, not authenticated, or unmatched requests. Not evidence of abuse.') : '') +
     '</div>' + (callerEventsAvailable ? excludedCallerEvents(eventsWithoutCpu) : '') +
-    table(['Route', 'Observed CPU (ms)', 'Requests', ...(callerEventsAvailable ? ['Joined CPU (ms)', 'Joined requests', 'CPU without caller (ms)'] : [])],
+    table(['Route', 'Observed CPU (ms)', 'Requests', 'CPU ms / 1,000 requests', ...(callerEventsAvailable ? ['Joined CPU (ms)', 'Joined requests', 'CPU without caller (ms)'] : [])],
       routeRows.map((row) => [row.name, meter(row.cpuMs, routeRows[0].cpuMs, 'Observed CPU compared with the highest route'), format(row.requests),
+        format(row.requests ? row.cpuMs / row.requests * 1000 : null),
         ...(callerEventsAvailable ? [format(row.joinedCpuMs), format(row.joined), format(row.cpuMs - row.joinedCpuMs)] : [])])) +
     (callerEventsAvailable ?
     '<h2>Callers · sampled, joined only</h2><p class="muted">Ranked by observed CPU, not total daily CPU. A key label is not a person. A 304 is an unchanged response, not proof of waste or abuse. CPU includes work for the full invocation, not just the handler.</p>' +

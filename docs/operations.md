@@ -104,6 +104,9 @@ match Cloudflare Billing. Never use an apparent reconciliation to claim exact pe
 
 ### Open the local operator report
 
+For an identifier-free input and a repeatable local workload, see
+[Cost attribution and local replay](cost-attribution.md).
+
 From the API checkout, generate the synthetic example first:
 
 ```sh

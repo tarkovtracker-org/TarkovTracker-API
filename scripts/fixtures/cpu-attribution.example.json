@@ -69,5 +69,31 @@
       "status": 200,
       "quota": "counted"
     }
+  ],
+  "routeAggregates": [
+    {
+      "route": "/progress",
+      "coverage": "sampled",
+      "requests": 15,
+      "cpuSamples": 14,
+      "cpuMs": 370,
+      "unchanged": 5,
+      "throttled": 1,
+      "serverErrors": 0,
+      "edgeCacheHits": null,
+      "responseBytes": null
+    },
+    {
+      "route": "/team/progress",
+      "coverage": "sampled",
+      "requests": 8,
+      "cpuSamples": 8,
+      "cpuMs": 240,
+      "unchanged": 0,
+      "throttled": 1,
+      "serverErrors": 0,
+      "edgeCacheHits": null,
+      "responseBytes": null
+    }
   ]
 }
