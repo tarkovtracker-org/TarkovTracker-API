@@ -223,11 +223,12 @@ if (args.length < 1 || args.length > 2 || !/^[1-5]$/.test(args[1] ?? '3')) {
 const [output, pairs = '3'] = args;
 // Miniflare otherwise downloads request.cf metadata from workers.cloudflare.com.
 process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false';
-const root = await mkdtemp(join(tmpdir(), 'gateway-cost-replay-'));
 // Claim the output before the replay so a reused path fails immediately and is never overwritten.
 const report = await open(output, 'wx');
 let written = false;
+let root: string | undefined;
 try {
+  root = await mkdtemp(join(tmpdir(), 'gateway-cost-replay-'));
   const runs: Awaited<ReturnType<typeof replay>>[] = [];
   for (let i = 0; i < Number(pairs); i++) {
     for (const mode of i % 2 === 0 ? [false, true] : [true, false]) {
@@ -244,5 +245,5 @@ try {
 } finally {
   await report.close();
   if (!written) await rm(output, { force: true });
-  await rm(root, { recursive: true, force: true });
+  if (root) await rm(root, { recursive: true, force: true });
 }
