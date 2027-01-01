@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -221,10 +221,12 @@ if (args.length < 1 || args.length > 2 || !/^[1-5]$/.test(args[1] ?? '3')) {
   throw new Error('Usage: pnpm exec tsx scripts/cost-replay.ts OUTPUT.json [PAIRS=3, range 1–5]');
 }
 const [output, pairs = '3'] = args;
-if (existsSync(output)) throw new Error('Output file already exists: ' + output);
 // Miniflare otherwise downloads request.cf metadata from workers.cloudflare.com.
 process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false';
 const root = await mkdtemp(join(tmpdir(), 'gateway-cost-replay-'));
+// Claim the output before the replay so a reused path fails immediately and is never overwritten.
+const report = await open(output, 'wx');
+let written = false;
 try {
   const runs: Awaited<ReturnType<typeof replay>>[] = [];
   for (let i = 0; i < Number(pairs); i++) {
@@ -237,7 +239,10 @@ try {
       runs.push(run);
     }
   }
-  await writeFile(output, JSON.stringify({ concurrency, runs }, null, 2) + '\n', { flag: 'wx' });
+  await report.writeFile(JSON.stringify({ concurrency, runs }, null, 2) + '\n');
+  written = true;
 } finally {
+  await report.close();
+  if (!written) await rm(output, { force: true });
   await rm(root, { recursive: true, force: true });
 }
