@@ -7,7 +7,6 @@ import type { TaskIdAliasMapping } from '@tarkovtracker/progress-contracts/taskI
 import { getTaskIdAliases } from '../services/task-id-aliases';
 import { capApiTaskUpdates } from '@tarkovtracker/progress-contracts/apiTaskUpdates';
 import { setTaskState } from '@tarkovtracker/progress-contracts/taskTransitions';
-import { getUserDisplayName } from '../utils/user-display-name';
 import { hasMaterializedProgress } from '@tarkovtracker/progress-contracts/modeProgress';
 import { getTasks, getHideoutStations } from '../services/tarkov';
 import { etagMatches, prepareReadRepresentation, representationBytes } from '../responses';
@@ -194,11 +193,9 @@ type CatalogInputs = {
 };
 type ProgressViewInputs = CatalogInputs & {
   gameEdition: number;
-  fallbackDisplayName: string | null;
 };
 type ProgressReadInputs = ProgressViewInputs & { modeText: string };
 type CachedProgressRead = ProgressReadInputs & {
-  hasDisplayName: boolean;
   representation: ReadRepresentation;
 };
 const MAX_PROGRESS_READS = 32;
@@ -212,11 +209,7 @@ function matchesCatalog(previous: CatalogInputs, inputs: CatalogInputs): boolean
   );
 }
 function matchesProgressRead(previous: CachedProgressRead, inputs: ProgressReadInputs): boolean {
-  return (
-    previous.gameEdition === inputs.gameEdition &&
-    previous.fallbackDisplayName === inputs.fallbackDisplayName &&
-    matchesCatalog(previous, inputs)
-  );
+  return previous.gameEdition === inputs.gameEdition && matchesCatalog(previous, inputs);
 }
 function rememberProgressRead(key: string, entry: CachedProgressRead): void {
   progressReads.delete(key);
@@ -237,10 +230,6 @@ function parseProgressRead(modeText: string) {
   const [row] = JSON.parse(modeText) as ProgressModeRowFragment[];
   return hasMaterializedProgress(row?.progress_data) ? row.progress_data : null;
 }
-function hasStoredDisplayName(progress: UserProgressModeRow['progress_data']): boolean {
-  const name = progress?.displayName;
-  return typeof name === 'string' && name.trim().length > 0;
-}
 async function buildProgressRead(
   rawProgress: UserProgressModeRow['progress_data'],
   userId: string,
@@ -250,12 +239,13 @@ async function buildProgressRead(
 ): Promise<ReadRepresentation> {
   const progressData = rawProgress ? reconcileTaskIdentities(rawProgress, inputs.aliases) : null;
   const available = await fetchMapAvailableTaskIds(env, userId, gameMode, inputs.gameEdition, progressData);
-  return renderProgress(progressData, userId, inputs, available);
+  return renderProgress(progressData, userId, gameMode, inputs, available);
 }
 function renderProgress(
   progressData: UserProgressModeRow['progress_data'],
   userId: string,
-  { gameEdition, tasks, hideout, fallbackDisplayName }: ProgressViewInputs,
+  gameMode: GameMode,
+  { gameEdition, tasks, hideout }: ProgressViewInputs,
   available: ReadonlySet<string> | null
 ): Promise<ReadRepresentation> {
   const data = transformProgress(
@@ -264,7 +254,7 @@ function renderProgress(
     gameEdition,
     tasks,
     hideout,
-    fallbackDisplayName
+    gameMode
   );
   return prepareReadRepresentation({
     data: { ...data, tasksProgress: mapTaskProgress(data.tasksProgress, available) },
@@ -283,33 +273,28 @@ export async function handleGetProgress(
   const key = JSON.stringify([env.SUPABASE_URL, userId, gameMode, season]);
   const previous = env.MAP_AVAILABILITY_SERVICE_TOKEN ? undefined : progressReads.get(key);
   const matchingRow = previous?.modeText === modeText ? previous : undefined;
-  const parsed = matchingRow ? undefined : parseProgressRead(modeText);
-  // Task identity reconciliation only rewrites task-keyed fields.
-  const hasDisplayName = matchingRow?.hasDisplayName ?? hasStoredDisplayName(parsed ?? null);
-  const aliases = await getTaskIdAliases(env, gameMode);
-  const fallbackDisplayName = hasDisplayName ? null : await getUserDisplayName(env, userId);
-  const [tasks, hideout] = await Promise.all([
+  const [aliases, tasks, hideout] = await Promise.all([
+    getTaskIdAliases(env, gameMode),
     getTasks(gameMode),
     getHideoutStations(gameMode),
   ]);
   // Recheck the same sources on every request. Catalog and alias refreshes replace
   // their snapshots, so even a catalog-only change invalidates this representation.
-  const inputs = { modeText, gameEdition, fallbackDisplayName, aliases, tasks, hideout };
+  const inputs = { modeText, gameEdition, aliases, tasks, hideout };
   if (matchingRow && matchesProgressRead(matchingRow, inputs)) {
     rememberProgressRead(key, matchingRow);
     return matchingRow.representation;
   }
-  const rawProgress = parsed === undefined ? parseProgressRead(modeText) : parsed;
+  const rawProgress = parseProgressRead(modeText);
   const representation = await buildProgressRead(rawProgress, userId, gameMode, inputs, env);
   if (!env.MAP_AVAILABILITY_SERVICE_TOKEN)
-    rememberProgressRead(key, { ...inputs, hasDisplayName, representation });
+    rememberProgressRead(key, { ...inputs, representation });
   return representation;
 }
 type ProgressValidator = ProgressViewInputs & {
   revision: string;
   requireTraderLevels?: boolean;
   etag: string;
-  hasDisplayName: boolean;
 };
 const MAX_PROGRESS_VALIDATORS = 512;
 const progressValidators = new Map<string, ProgressValidator>();
@@ -379,15 +364,12 @@ export async function handleRevisionedGetProgress(
     getHideoutStations(gameMode),
   ]);
   const catalog = { aliases, tasks, hideout };
-  const candidate =
+  const known =
     previous &&
     (withMap || (ifNoneMatch?.trim() !== '*' && etagMatches(ifNoneMatch, previous.etag))) &&
     matchesCatalog(previous, catalog)
       ? previous
       : undefined;
-  const candidateName =
-    candidate?.hasDisplayName === false ? await getUserDisplayName(env, userId) : undefined;
-  const known = candidate?.fallbackDisplayName === (candidateName ?? null) ? candidate : undefined;
   const snapshot = await readApiProgress(env, userId, gameMode, season, known);
   // Use the exact entry sent to the RPC, even if another request replaced it while awaiting.
   if (snapshot.unchanged && known && !withMap) {
@@ -396,14 +378,8 @@ export async function handleRevisionedGetProgress(
   }
   const hit = snapshot.unchanged ? mapEntry : undefined;
   const rawProgress = hasMaterializedProgress(snapshot.progress_data) ? snapshot.progress_data : null;
-  const hasDisplayName = hit?.hasDisplayName ?? hasStoredDisplayName(rawProgress);
-  const fallbackDisplayName = hasDisplayName
-    ? null
-    : candidateName === undefined
-      ? await getUserDisplayName(env, userId)
-      : candidateName;
   const requireTraderLevels = snapshot.tasks_require_trader_levels;
-  const inputs = { ...catalog, gameEdition: snapshot.game_edition, fallbackDisplayName, requireTraderLevels };
+  const inputs = { ...catalog, gameEdition: snapshot.game_edition, requireTraderLevels };
   if (withMap) {
     let progressData = !hit && rawProgress ? reconcileTaskIdentities(rawProgress, aliases) : null;
     if (hit?.release && requireTraderLevels !== undefined &&
@@ -429,12 +405,11 @@ export async function handleRevisionedGetProgress(
         ? reconcileTaskIdentities(row.progress_data, aliases)
         : null;
     }
-    const representation = await renderProgress(progressData, userId, inputs, available);
+    const representation = await renderProgress(progressData, userId, gameMode, inputs, available);
     if (available && snapshot.revision) {
       rememberMapRead(key, {
         ...inputs,
         revision: snapshot.revision,
-        hasDisplayName,
         sourceText: hit?.sourceText ?? snapshot.sourceText,
         mapBody,
         release: evaluated?.release,
@@ -454,7 +429,6 @@ export async function handleRevisionedGetProgress(
       ...inputs,
       revision: snapshot.revision,
       etag: representation.etag,
-      hasDisplayName,
     });
   } else {
     progressValidators.delete(key);

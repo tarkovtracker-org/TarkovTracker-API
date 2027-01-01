@@ -15,6 +15,10 @@
     "vitest.config.ts"
   ],
   "exports": {
+    "./displayName": {
+      "types": "./dist/displayName.d.ts",
+      "import": "./dist/displayName.js"
+    },
     "./apiTaskUpdates": {
       "types": "./dist/apiTaskUpdates.d.ts",
       "import": "./dist/apiTaskUpdates.js"

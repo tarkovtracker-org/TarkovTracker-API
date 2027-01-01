@@ -1,5 +1,5 @@
 import type { Env } from '../types';
-export type SupabasePath = `/rest/v1/${string}` | `/auth/v1/${string}`;
+export type SupabasePath = `/rest/v1/${string}`;
 const REQUIRED_TIMEOUT_MS = 10_000;
 type TransportFailure = 'invalid_url' | 'timeout' | 'network';
 class SupabaseTransportError extends Error {
