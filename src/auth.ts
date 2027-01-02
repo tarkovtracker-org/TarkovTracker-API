@@ -1,8 +1,7 @@
 import { logger } from './utils/logger';
 import { updateTokenUsage } from './services/token-usage';
-import { lookupApiTokenWithUsage } from './services/api-token-v2';
+import { lookupApiToken } from './services/api-token';
 import { supabaseFailureReason } from './services/supabase';
-import type { DailyUsage } from './services/api-token-v2';
 import type { ApiTier } from './limits';
 import type { Env, ApiToken, Permission } from './types';
 const TOKEN_PREFIX_GAME_MODES: ReadonlyArray<readonly [string, ApiToken['game_mode']]> = [
@@ -44,7 +43,7 @@ export async function validateToken(
   requiredPermission?: Permission,
   ctx?: Pick<ExecutionContext, 'waitUntil'> | ((token: ApiToken) => void)
 ): Promise<
-  | { valid: true; token: ApiToken; tier: ApiTier | undefined; usage?: DailyUsage }
+  | { valid: true; token: ApiToken; tier: ApiTier | undefined }
   | { valid: false; error: string; status: number }
 > {
   try {
@@ -53,11 +52,11 @@ export async function validateToken(
     if (!prefixGameMode) {
       return { valid: false, error: 'Invalid token format', status: 401 };
     }
-    const lookup = await lookupApiTokenWithUsage(env, await sha256(token));
+    const lookup = await lookupApiToken(env, await sha256(token));
     if (!lookup) {
       return { valid: false, error: 'Invalid token', status: 401 };
     }
-    const { row, tier, usage } = lookup;
+    const { row, tier } = lookup;
     if (row.game_mode !== prefixGameMode) {
       logger.error('token game mode mismatch', {
         tokenId: row.token_id,
@@ -102,7 +101,7 @@ export async function validateToken(
       if (ctx) ctx.waitUntil(accounting);
       else await accounting;
     }
-    return { valid: true, token: safeToken, tier, usage };
+    return { valid: true, token: safeToken, tier };
   } catch (error) {
     console.error('Token validation error:', { reason: supabaseFailureReason(error) });
     return { valid: false, error: 'Token validation failed', status: 500 };

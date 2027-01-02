@@ -158,14 +158,12 @@ event ingestion units, per-invocation CPU and dropped events.
   same isolates stay warm across the full ten-minute interval.
 - API [#89](https://github.com/tarkovtracker-org/TarkovTracker-API/pull/89) was a disposable
   transactional quota lab. API [#96](https://github.com/tarkovtracker-org/TarkovTracker-API/pull/96)
-  instead reads counts in token authentication and keeps asynchronous accounting. Tracker
-  [#1980](https://github.com/tarkovtracker-org/TarkovTracker/pull/1980) adds that RPC. For #96
-  the theoretical removal is one DO request per invocation that calls the limiter today
-  and reaches the working v2 path. Cached denials and pre-auth rejections already bypass
-  it. The missing-RPC fallback retains the DO call and adds a Supabase round trip. Any
-  candidate comparison should measure v2 query time and bytes, accounting failures, concurrent
-  overshoot and UTC rollover, along with namespace duration and rows. Treat the lab timings
-  from #89 as a separate experiment.
+  originally used a snapshot from Tracker [#1980](https://github.com/tarkovtracker-org/TarkovTracker/pull/1980).
+  Concurrent requests could spend the same last unit before accounting committed. The revised
+  gateway keeps the DO authoritative and remembers exhaustion on the final admission.
+  Repeat the workload above to check that the first 429 now makes zero DO calls in the same
+  isolate. The 983 admissions in the fill still make 983 calls. Authentication, accounting
+  and counter writes are unchanged in this replay.
 - Tracker [#2007](https://github.com/tarkovtracker-org/TarkovTracker/pull/2007) has its own
   signed-in replay and focus/reconnect measurements. Its denominator is comparable browser
   sessions, including focus/rejoin patterns and rows/bytes per snapshot. Do not add those

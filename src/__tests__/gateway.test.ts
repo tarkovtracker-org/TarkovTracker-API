@@ -6,7 +6,7 @@ import worker, { ApiGatewayRateLimiter } from '../index';
 import { getHideoutStations, getTasks } from '../services/tarkov';
 import { catalogMemoryCache, deleteMemoryCache, setMemoryCache } from '../utils/memory-cache';
 import type { Env, GameMode } from '../types';
-import { authResult, usageToday } from './auth-fixture';
+import { authResult } from './auth-fixture';
 const makeLimiter = (
   payload: { allowed: boolean; remaining: number; resetAt?: number } = {
     allowed: true,
@@ -109,8 +109,6 @@ type BaseFetchMockOptions = {
   gameMode?: GameMode;
   tokenId?: string;
   tokenUserId?: string;
-  /** Null serves the token through the v1 lookup, whose quota is kept by the Durable Object. */
-  usage?: ReturnType<typeof usageToday> | null;
   teamRpc?: () => Response;
   teamId?: string | null;
   teamMembers?: string[];
@@ -138,7 +136,6 @@ const createBaseFetchMock = ({
   gameMode = 'pvp',
   tokenId = authResult.token_id,
   tokenUserId = 'user-1',
-  usage = usageToday(989, 89), // 10 left after this request on the free tier.
   teamRpc = () => jsonResponse({ code: 'PGRST202' }, 404),
   teamId = null,
   teamMembers = ['user-1', 'user-2'],
@@ -147,16 +144,13 @@ const createBaseFetchMock = ({
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    const v2Lookup = url.endsWith('/rest/v1/rpc/authenticate_api_token_v2');
-    if (v2Lookup && !usage) return jsonResponse({ code: 'PGRST202' }, 404);
-    if (v2Lookup || url.endsWith('/rest/v1/rpc/authenticate_api_token')) {
+    if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) {
       return jsonResponse({
         ...authResult,
         token_id: tokenId,
         user_id: tokenUserId,
         permissions,
         game_mode: gameMode,
-        ...(v2Lookup && usage),
       });
     }
     if (url.includes('/rest/v1/rpc/increment_token_usage')) {
@@ -564,7 +558,7 @@ describe('api-gateway', () => {
       ...BASE_ENV,
       API_GATEWAY_LIMITER: makeLimiter({ allowed: false, remaining: 0, resetAt }),
     };
-    vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'], usage: null }));
+    vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'] }));
     const res = await worker.fetch(
       buildRequest('/token', {
         method: 'GET',
@@ -638,8 +632,11 @@ describe('api-gateway', () => {
       vi.stubGlobal('fetch', createBaseFetchMock({ permissions: ['GP'], onMerge }));
       expect((await worker.fetch(levelRequest('%ZZ'), BASE_ENV)).status).toBe(401);
       expect((await worker.fetch(levelRequest('%ZZ', 'pvp'), BASE_ENV)).status).toBe(403);
-      vi.stubGlobal('fetch', createBaseFetchMock({ onMerge, usage: usageToday(0, 100) }));
-      const response = await worker.fetch(levelRequest('%ZZ', 'pvp'), BASE_ENV);
+      vi.stubGlobal('fetch', createBaseFetchMock({ onMerge }));
+      const response = await worker.fetch(levelRequest('%ZZ', 'pvp'), {
+        ...BASE_ENV,
+        API_GATEWAY_LIMITER: makeLimiter({ allowed: false, remaining: 0 }),
+      });
       expect(response.status).toBe(429);
       expect(response.headers.get('X-RateLimit-Remaining')).toBe('0');
       expect(onMerge).not.toHaveBeenCalled();
@@ -654,7 +651,7 @@ describe('api-gateway', () => {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
       const before = await worker.fetch(levelRequest('1', 'pvp'), BASE_ENV);
       expect(before.status).toBe(500);
-      vi.stubGlobal('fetch', createBaseFetchMock({ mergeResult: '0', usage: null }));
+      vi.stubGlobal('fetch', createBaseFetchMock({ mergeResult: '0' }));
       const failOpen = await worker.fetch(levelRequest('1', 'pvp'), {
         ...BASE_ENV,
         API_GATEWAY_LIMITER: makeLimiter({ allowed: true, remaining: -1 }),
@@ -1453,17 +1450,18 @@ describe('api-gateway', () => {
       async (condition) => {
         vi.stubGlobal(
           'fetch',
-          createBaseFetchMock({
-            permissions: condition === 'forbidden' ? ['GP'] : ['WP'],
-            usage: usageToday(0, condition === 'over quota' ? 100 : 0),
-          })
+          createBaseFetchMock({ permissions: condition === 'forbidden' ? ['GP'] : ['WP'] })
         );
         const { request, readChunks } = streamRequest('/progress/tasks', [
           new Uint8Array(limit + 1),
         ]);
         if (condition === 'unauthenticated')
           request.headers.set('Authorization', 'Bearer tt_invalid');
-        const response = await worker.fetch(request, BASE_ENV);
+        const env =
+          condition === 'over quota'
+            ? { ...BASE_ENV, API_GATEWAY_LIMITER: makeLimiter({ allowed: false, remaining: 0 }) }
+            : BASE_ENV;
+        const response = await worker.fetch(request, env);
         expect(response.status).toBe(
           condition === 'unauthenticated' ? 401 : condition === 'forbidden' ? 403 : 429
         );
@@ -1524,9 +1522,7 @@ describe('api-gateway', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith('/rest/v1/rpc/authenticate_api_token_v2')) {
-        return jsonResponse({ ...authResult, ...usageToday() });
-      }
+      if (url.endsWith('/rest/v1/rpc/authenticate_api_token')) return jsonResponse(authResult);
       if (url.includes('/rest/v1/rpc/increment_token_usage')) {
         return jsonResponse({ ok: true });
       }
@@ -1748,8 +1744,12 @@ describe('api-gateway', () => {
     await expectErrorResponse(res, 401, 'Invalid token format');
   });
   it('returns 429 (not 400) on malformed-URL writes when the daily quota is exceeded', async () => {
-    vi.stubGlobal('fetch', createBaseFetchMock({ usage: usageToday(0, 100) }));
-    const res = await worker.fetch(postTaskRequest('%E0%A4%A', { state: 'completed' }), BASE_ENV);
+    const env: Env = {
+      ...BASE_ENV,
+      API_GATEWAY_LIMITER: makeLimiter({ allowed: false, remaining: 0 }),
+    };
+    vi.stubGlobal('fetch', createBaseFetchMock());
+    const res = await worker.fetch(postTaskRequest('%E0%A4%A', { state: 'completed' }), env);
     expect(res.status).toBe(429);
     expect(res.headers.get('X-RateLimit-Remaining')).toBe('0');
   });
@@ -2182,9 +2182,8 @@ describe('api-gateway', () => {
         fallback_display_name: 'Account Name',
       };
       let snapshot = { revision: '1'.repeat(32), members: [caller, other] };
-      const usage = usageToday(989);
       const upstream = createBaseFetchMock({
-        permissions: ['TP'], gameMode: mode, tokenUserId: teamCaller, usage,
+        permissions: ['TP'], gameMode: mode, tokenUserId: teamCaller,
         teamRpc: () => jsonResponse(snapshot),
       });
       vi.stubGlobal('fetch', upstream);
@@ -2204,8 +2203,10 @@ describe('api-gateway', () => {
       const poll = () => teamProgressRequest(mode, { 'If-None-Match': `"old", ${etag.slice(2)}` });
       const hash = vi.spyOn(crypto.subtle, 'digest');
       try {
-        usage.daily_reads++;
-        const next = await worker.fetch(poll(), BASE_ENV);
+        const next = await worker.fetch(poll(), {
+          ...BASE_ENV,
+          API_GATEWAY_LIMITER: makeLimiter({ allowed: true, remaining: 9 }),
+        });
         expect(next.status).toBe(304);
         expect(await next.text()).toBe('');
         expect(next.headers.get('ETag')).toBe(etag);
@@ -3335,7 +3336,6 @@ describe('progress CPU attribution', () => {
     try {
       const { status, events } = await attributionEvents('/progress', {
         env: { API_GATEWAY_LIMITER: limiter },
-        mock: { usage: null },
       });
       expect(status).toBe(quota === 'throttled' ? 429 : 200);
       expect(events).toEqual([expect.objectContaining({ caller: expectedLabel, quota })]);

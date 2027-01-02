@@ -9,14 +9,13 @@ Supabase Auth limits belong to TarkovTracker
 flowchart LR
   C[External client + API token] --> W[api-gateway Worker]
   W --> ABUSE[IP abuse gate<br/>Cloudflare Rate Limiting binding]
-  ABUSE --> AUTH[Validate token and resolve tier<br/>authenticate_api_token_v2 RPC]
-  AUTH --> DAILY[Daily quota<br/>from the usage in that result]
+  ABUSE --> AUTH[Validate token and resolve tier<br/>authenticate_api_token RPC]
+  AUTH --> DAILY[DO daily quota<br/>utc-day window]
   DAILY --> HANDLER[Progress / team handlers]
   HANDLER --> DB[(Supabase)]
   W --> ACCOUNTING[record_api_gateway_accounting RPC]
   ACCOUNTING --> USAGE[api_usage_daily]
   ACCOUNTING --> ACTIVITY[api_request_activity]
-  USAGE -. today's reads and writes .-> AUTH
 ```
 
 ## Controls
@@ -25,34 +24,27 @@ flowchart LR
   60 seconds) keyed `api:<CF-Connecting-IP>`, before token lookup. Per-location and eventually
   consistent; it shields `api_tokens` and Supabase from floods. `period` must equal
   `ABUSE_GATE_PERIOD_SEC` in `src/limits.ts`.
-- **Tier.** The service-only `authenticate_api_token_v2` lookup returns the effective tier on
+- **Tier.** The service-only `authenticate_api_token` lookup returns the effective tier on
   every request. Neither the token nor this tier is cached, even for cached denials. Only the
   [missing-RPC fallback](./progress-api.md#flow) uses the separate 60-second tier cache.
-- **Daily quota.** `authenticate_api_token_v2` returns the account's reads and writes in the current
-  UTC day, summed over all its tokens from `api_usage_daily`. The gateway compares them with
-  `TIER_LIMITS` in `src/limits.ts`, with no Durable Object call or extra request. An admitted
-  request counts even when it fails downstream. There is no burst bucket, IP backstop or refund of
-  admitted requests; reintroducing any of them is a regression.
-  Accounting is written after the response, so the count trails requests that are in flight or whose
-  accounting has not committed. An account at its limit can pass it by that many requests, which only
-  the per-IP abuse gate bounds. The accounting is retained as soon as the token is valid, so a client
-  that disconnects early is still counted. A request whose accounting fails is not counted, and one
-  that straddles UTC midnight counts toward the new day.
-- **Fallback quota.** Only while the v2 function is confirmed missing (`PGRST202`) does the gateway
-  make at most one `ApiGatewayRateLimiter` Durable Object call per request, keyed
-  `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, automatic expiry. These counters
-  do not include usage admitted through v2. The disabled lease experiment below applies only here
-  and may return only reserved units that were never spent.
+- **Daily quota.** At most one `ApiGatewayRateLimiter` Durable Object call per request (none when
+  the abuse gate or token checks reject it first), keyed
+  `daily-read:<userId>` or `daily-write:<userId>`, UTC-day window, automatic expiry. Limits are
+  `TIER_LIMITS` in `src/limits.ts`. A unit is consumed when an authenticated request is admitted;
+  downstream failures are not refunded. There is no burst bucket, IP backstop or refund of
+  admitted requests; reintroducing any of them is a regression. The disabled lease experiment
+  below may return only reserved units that were never spent.
   The gateway accepts UTC-midnight reset timestamps up to five seconds outside its local window
-  to allow for transit time and clock differences. After tier resolution, an isolate can reuse a
-  zero-remaining denial for the same user and operation until reset, only at an equal or lower
-  limit (1,000-entry LRU). A higher resolved limit goes back to the DO. Cached 429s still record
-  usage and activity and recompute Retry-After. They avoid DO requests and cold reads, not counter
-  writes. An existing denial remains effective even if the DO subsequently becomes unavailable.
+  to allow for transit time and clock differences. A zero-remaining result confirms exhaustion
+  even when it admits the final request. The isolate remembers exhaustion in a 1,000-entry LRU.
+  After fresh authentication and tier resolution, it can deny later requests for the same user
+  and operation at an equal or lower limit until reset. A higher limit goes back to the DO.
+  Cached 429s still record usage and activity and recompute Retry-After. They save DO requests
+  and possible cold reads. Denials already skip counter writes. Confirmed exhaustion remains
+  effective even if the DO subsequently becomes unavailable.
 - **Usage accounting.** After dispatch, `record_api_gateway_accounting` combines lifetime usage,
-  `record_api_usage` and activity in one transaction. A failure rolls back all three, not the
-  quota admission. Only a confirmed missing signature permits legacy calls.
-  The daily quota reads the counters this writes.
+  `record_api_usage` and activity in one transaction. A failure rolls back all three, not the DO
+  admission. Only a confirmed missing signature permits legacy calls. This is not a limiter.
 - **Account history.** `record_api_request_activity` writes the final HTTP status and quota
   decision off the response path.
 - **Shared namespace.** TarkovTracker Pages binds the same DO class through
@@ -89,9 +81,7 @@ Return to `off` to stop new reservations; prior charges can persist until midnig
 | Control     | On failure                                                                                                                 |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Abuse gate  | Fails open; logs `abuse_gate_unavailable`.                                                                                 |
-| Daily quota | Decided from the token lookup, which fails closed with 500. |
-| Usage accounting | Preserves the API response, leaves the request out of the daily quota; logs `gateway_accounting_failed` or `gateway_accounting_unavailable`. |
-| Fallback quota | Fails open (product entitlement, not a DB-integrity boundary); logs `daily_quota_unavailable`; no `X-RateLimit-*` headers. |
+| Daily quota | Fails open (product entitlement, not a DB-integrity boundary); logs `daily_quota_unavailable`; no `X-RateLimit-*` headers. |
 | Account history | Preserves the API response and logs an activity write failure. |
 
 Neither failure is recorded as a throttle in `api_usage_daily`. Do not change a control's fail
@@ -111,7 +101,6 @@ filter to the `api-gateway` service, and use **Count**, sorted descending:
 | Daily quota denials by user and token | `event` equals `daily_quota_429`                                          | `user_id`, `token_id` |
 | Abuse-gate denials by hashed IP       | `event` equals `abuse_gate_429`; `ip_hash` matches Regex `^[0-9a-f]{16}$` | `ip_hash`             |
 | Daily quota service failures          | `event` equals `daily_quota_unavailable`                                  | `reason`              |
-| Requests left out of the daily quota  | message contains `gateway_accounting_`                                    | message               |
 | Abuse-gate service failures           | `event` equals `abuse_gate_unavailable`                                   | `reason`              |
 
 Use an unfiltered event count for the same Worker and time window to confirm logs are available.
@@ -134,7 +123,7 @@ alerting in [#17](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/
 | Store                   | Retention                                                                                                                                            |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Pages limiter keys      | Windows up to 5 minutes schedule cleanup 5 minutes after reset and reuse alarms with at least 150s of grace. Longer windows use a 1s grace. |
-| Daily API quota keys (fallback) | Reset at UTC midnight. Schedule cleanup 7 days later and reuse alarms with at least 3 days of grace. Newer active windows survive cleanup.                                                 |
+| Daily API quota keys    | Reset at UTC midnight. Schedule cleanup 7 days later and reuse alarms with at least 3 days of grace. Newer active windows survive cleanup.                                                 |
 | Legacy burst/IP DO keys | Untouched keys without alarms can remain stored. See [#16](https://github.com/tarkovtracker-org/TarkovTracker-API/issues/16). |
 | `api_usage_daily`       | 180 days, nightly pg_cron job owned by TarkovTracker `supabase/`.                                                                                    |
 | `api_request_activity` | 30 days, enforced by the hourly `api-request-activity-cleanup` job owned by TarkovTracker. |

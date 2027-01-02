@@ -443,32 +443,32 @@ export async function handleGatewayRequest(
   }
   const rawToken = extractBearerToken(request.headers.get('Authorization'));
   if (!rawToken) return errorResponse('Unauthorized', 401, origin, reqOrigin);
-  const account = async (result: Response): Promise<void> => {
+  const account = (result: Response): Promise<unknown> | undefined => {
     if (!context.validated) return;
-    await Promise.all([
-      recordAccounting(
-        env,
-        context.validated,
-        context.activity,
-        result.status,
-        inboundUserAgent,
-        rawToken,
-        reqOrigin
-      ),
+    const accounting = recordAccounting(
+      env,
+      context.validated,
+      context.activity,
+      result.status,
+      inboundUserAgent,
+      rawToken,
+      reqOrigin
+    );
+    const attribution =
       ctx &&
-        context.activity &&
-        recordProgressCpuAttribution(
-          env.PROGRESS_CPU_ATTRIBUTION_SECRET,
-          context.activity,
-          result.status
-        ),
-    ]);
+      context.activity &&
+      recordProgressCpuAttribution(
+        env.PROGRESS_CPU_ATTRIBUTION_SECRET,
+        context.activity,
+        result.status
+      );
+    return attribution ? Promise.all([accounting, attribution]) : accounting;
   };
   const context: RouteContext = {
     apiPath,
     env,
-    // The daily quota counts only what accounting writes, and the runtime cancels unregistered work
-    // when a client disconnects. Retain a validated request from here, before its response exists.
+    // Retain dispatch and best-effort accounting before a validated client can disconnect
+    // during handler I/O. The Durable Object charges independently of the accounting result.
     onValidated: () => ctx?.waitUntil(work.then(account)),
     origin,
     rawToken,

@@ -7,12 +7,12 @@ import {
   requireSupabaseOk,
 } from './supabase';
 type TokenRow = Required<Omit<ApiToken, 'token_hash' | 'token_value'>>;
-export type TokenLookup = { row: TokenRow; tier: ApiTier | undefined };
+type TokenLookup = { row: TokenRow; tier: ApiTier | undefined };
 const select =
   'token_id,user_id,permissions,game_mode,is_active,usage_count,last_used_at,created_at,expires_at,note';
 const rpcFieldCount = select.split(',').length + 1;
 const nullableText = (value: unknown) => value === null || typeof value === 'string';
-export function isAuthResult(value: unknown): value is TokenRow & { tier: ApiTier } {
+function isAuthResult(value: unknown): value is TokenRow & { tier: ApiTier } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   return (

@@ -12,9 +12,3 @@ export const tokenRow = {
   expires_at: null,
 } satisfies Required<Omit<ApiToken, 'token_hash' | 'token_value'>>;
 export const authResult = { ...tokenRow, tier: 'free' };
-/** What authenticate_api_token_v2 adds: the account's admitted requests in the current UTC day. */
-export const usageToday = (daily_reads = 0, daily_writes = 0) => ({
-  usage_day: new Date(Date.now()).toISOString().slice(0, 10),
-  daily_reads,
-  daily_writes,
-});

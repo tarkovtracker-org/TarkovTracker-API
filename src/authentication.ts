@@ -5,7 +5,6 @@ import { clearReadLeases, readQuota } from './readLeases';
 import { errorResponse, rateLimitHeaders, retryAfterSeconds } from './responses';
 import { resolveTier } from './services/supporter';
 import type { ApiTier } from './limits';
-import type { DailyUsage } from './services/api-token-v2';
 import type { RateLimitResult } from './rateLimiter';
 import type { ApiToken, Env, Permission } from './types';
 type Action = 'progress-read' | 'progress-write' | 'token-info';
@@ -187,41 +186,23 @@ export async function dailyQuota(
     kind === 'read'
       ? await readQuota(env, key, limit)
       : await rateLimit(env, key, limit, DAILY_WINDOW_SEC, { anchor: 'utc-day' });
-  if (!result.allowed && result.remaining === 0 && result.resetAt && result.resetAt > Date.now()) {
+  // The last admission also confirms exhaustion. Only future requests use this denial.
+  if (result.remaining === 0 && result.resetAt && result.resetAt > Date.now()) {
     denials.delete(key);
     denials.set(key, { limit, resetAt: result.resetAt });
     if (denials.size > MAX_DENIALS) denials.delete(denials.keys().next().value!);
   }
   return result;
 }
-/**
- * Decides the daily quota from the count accounting already keeps, so it costs no extra call. That
- * count is written after each response: requests in flight together can pass the limit by as many as
- * were in flight, and a request whose accounting fails is not counted.
- */
-function usageQuota(usage: DailyUsage, kind: UsageKind, limit: number): RateLimitResult {
-  const used = kind === 'write' ? usage.writes : usage.reads;
-  const allowed = used < limit;
-  return {
-    allowed,
-    limit,
-    remaining: allowed ? limit - used - 1 : 0,
-    resetAt: usage.resetAt,
-    ...(!allowed && { message: 'Rate limit exceeded' }),
-  };
-}
 async function enforceDailyQuota(
   context: AuthenticationContext,
   token: ApiToken,
-  tier: ApiTier,
-  usage: DailyUsage | undefined
+  tier: ApiTier
 ): Promise<AuthSuccess | Response> {
   const kind: UsageKind = context.action === 'progress-write' ? 'write' : 'read';
   const limits = TIER_LIMITS[tier];
   const limit = kind === 'write' ? limits.writesPerDay : limits.readsPerDay;
-  const daily = usage
-    ? usageQuota(usage, kind, limit)
-    : await dailyQuota(context.env, token.user_id, kind, limit);
+  const daily = await dailyQuota(context.env, token.user_id, kind, limit);
   const headers = rateLimitHeaders(daily);
   context.onQuotaDecision({
     tier,
@@ -261,5 +242,5 @@ export async function authenticateAndRateLimit(
     );
   }
   const tier = validation.tier ?? (await resolveTier(context.env, validation.token.user_id));
-  return enforceDailyQuota(context, validation.token, tier, validation.usage);
+  return enforceDailyQuota(context, validation.token, tier);
 }

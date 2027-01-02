@@ -7,8 +7,7 @@ import { readApiProgress } from '../services/read-api-progress';
 import { resolveTier } from '../services/supporter';
 import { recordUsage } from '../services/usage';
 import type { ApiToken, Env } from '../types';
-import { authResult as v1Result, tokenRow, usageToday } from './auth-fixture';
-const authResult = { ...v1Result, ...usageToday() };
+import { authResult, tokenRow } from './auth-fixture';
 const env: Env = {
   API_GATEWAY_LIMITER: {} as Env['API_GATEWAY_LIMITER'],
   SUPABASE_URL: 'https://supabase.example',
@@ -39,7 +38,7 @@ describe('gateway Supabase transport', () => {
     expect(result).toMatchObject({ status: 401 });
     expect(upstream).toHaveBeenCalledOnce();
     const [url, init] = upstream.mock.calls[0];
-    expect(String(url)).toBe('https://supabase.example/workspace/rest/v1/rpc/authenticate_api_token_v2');
+    expect(String(url)).toBe('https://supabase.example/workspace/rest/v1/rpc/authenticate_api_token');
     expect(init?.method).toBe('POST');
     expect(init?.redirect).toBe('manual');
     const headers = new Headers(init?.headers);
@@ -95,13 +94,9 @@ describe('gateway Supabase transport', () => {
     expect(upstream).toHaveBeenCalledOnce();
   });
   it.each([
-    [authResult], v1Result, { ...tokenRow, ...usageToday() }, { ...authResult, tier: 'unknown' }, { ...authResult, tier: ['chad'] },
+    [authResult], tokenRow, { ...authResult, tier: 'unknown' }, { ...authResult, tier: ['chad'] },
     { ...authResult, token_hash: 'unexpected' }, { ...authResult, is_active: 'false' },
     { ...authResult, permissions: 'GP' }, { ...authResult, expires_at: 'invalid' },
-    { ...authResult, daily_reads: undefined }, { ...authResult, daily_reads: '0' },
-    { ...authResult, daily_reads: -1 }, { ...authResult, daily_writes: 0.5 },
-    { ...authResult, usage_day: null }, { ...authResult, usage_day: '2026-02-31T00:00:00Z' },
-    { ...authResult, usage_day: '2026-13-01' },
   ].map((result) => ({ result })))('rejects malformed authentication JSONB (case %#)', async ({ result }) => {
     const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json(result));
     vi.stubGlobal('fetch', upstream);

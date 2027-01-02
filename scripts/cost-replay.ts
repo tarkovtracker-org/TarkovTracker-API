@@ -192,7 +192,7 @@ async function replay(root: string, attribution: boolean) {
     }
     const eligible = phases.filter(({ status }) => status !== 401).reduce((sum, row) => sum + row.requests, 0);
     for (const { name, status, requests, doRequests } of phases) {
-      const expected = status === 401 || name === 'cached-quota-denial' ? 0 : requests;
+      const expected = status === 401 || status === 429 ? 0 : requests;
       assert.equal(doRequests, expected, 'Unexpected DO call count in ' + name);
     }
     if (attribution) {

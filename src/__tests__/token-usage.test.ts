@@ -3,14 +3,13 @@ import { validateToken } from '../auth';
 import worker from '../index';
 import { logger } from '../utils/logger';
 import type { Env } from '../types';
-import { authResult, usageToday } from './auth-fixture';
+import { authResult } from './auth-fixture';
 const env = {
   SUPABASE_URL: 'https://supabase.example',
   SUPABASE_SERVICE_ROLE_KEY: 'secret-service-key',
 } as Env;
 const row = {
   ...authResult,
-  ...usageToday(),
   token_id: 'token-id',
   user_id: 'user-id',
   usage_count: 12,
@@ -25,7 +24,7 @@ function setup(
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil: vi.fn((promise: Promise<unknown>) => pending.push(promise)) };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith('/rpc/authenticate_api_token_v2')) return json(lookup);
+    if (String(input).endsWith('/rpc/authenticate_api_token')) return json(lookup);
     if (init?.method === 'POST') {
       return /\/(increment_token_usage|record_api_gateway_accounting)$/.test(String(input)) ? rpc() : json(null);
     }
@@ -47,13 +46,19 @@ describe('token lifetime accounting', () => {
     const gate = new Promise<Response>((resolve) => {
       release = resolve;
     });
-    const { ctx, pending } = setup(() => gate, undefined, { ...row, ...usageToday(1000) });
+    const { ctx, pending } = setup(() => gate);
+    const limiter = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async () => json({ allowed: false, remaining: 0, resetAt: Date.now() + 60000 }),
+      }),
+    } as unknown as Env['API_GATEWAY_LIMITER'];
     try {
       const response = await worker.fetch(
         new Request('https://api.tarkovtracker.org/token', {
           headers: { Authorization: 'Bearer PVP_private-token', 'User-Agent': 'TokenUsage/1.0' },
         }),
-        env,
+        { ...env, API_GATEWAY_LIMITER: limiter },
         ctx as unknown as ExecutionContext
       );
       expect(response.status).toBe(429);
@@ -64,14 +69,13 @@ describe('token lifetime accounting', () => {
       await Promise.all(pending);
     }
   });
-  it('retains a validated request before its response, so a disconnect cannot skip the count', async () => {
+  it('registers accounting before the validated write finishes', async () => {
     let release!: (response: Response) => void;
     const gate = new Promise<Response>((resolve) => {
       release = resolve;
     });
     const { ctx, pending, fetchMock } = setup(async () => new Response(null, { status: 204 }), undefined, {
       ...row,
-      ...usageToday(),
       permissions: ['WP'],
     });
     const upstream = fetchMock.getMockImplementation()!;
@@ -89,7 +93,15 @@ describe('token lifetime accounting', () => {
         method: 'POST',
         headers: { Authorization: 'Bearer PVP_private-token', 'User-Agent': 'TokenUsage/1.0' },
       }),
-      env,
+      {
+        ...env,
+        API_GATEWAY_LIMITER: {
+          idFromName: (name: string) => name,
+          get: () => ({
+            fetch: async () => json({ allowed: true, remaining: 99, resetAt: Date.now() + 60000 }),
+          }),
+        } as unknown as Env['API_GATEWAY_LIMITER'],
+      },
       ctx as unknown as ExecutionContext
     );
     const accounted = () =>
@@ -205,7 +217,7 @@ describe('token lifetime accounting', () => {
     vi.useFakeTimers();
     const { ctx, pending, fetchMock, warn } = setup(async () => json(null));
     fetchMock.mockImplementation(async (input, init) => {
-      if (String(input).endsWith('/rpc/authenticate_api_token_v2')) return json(row);
+      if (String(input).endsWith('/rpc/authenticate_api_token')) return json(row);
       if (!init?.method) throw new Error('Missing accounting method');
       return new Promise<Response>((_resolve, reject) => {
         init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
@@ -227,7 +239,7 @@ describe('token lifetime accounting', () => {
       vi.useFakeTimers();
       const { ctx, pending, warn, fetchMock } = setup(async () => json(null));
       fetchMock.mockImplementation(async (input, init) => {
-        if (String(input).endsWith('/rpc/authenticate_api_token_v2')) return json(row);
+        if (String(input).endsWith('/rpc/authenticate_api_token')) return json(row);
         if (!init?.method) throw new Error('Missing accounting method');
         if (stage === 'fallback' && init.method === 'POST') return json({ code: 'PGRST202' }, 404);
         if (stage === 'error_body') {
