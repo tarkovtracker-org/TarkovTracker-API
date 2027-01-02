@@ -1,0 +1,57 @@
+arm,run,SQL,calls,rows,total_ms,max_ms,wal_bytes
+main,1,UPDATE public.api_tokens,2662,2662,4081.2,26.45,358593
+main,1,INSERT INTO public.api_usage_daily (,2662,2662,51.51,0.13,406216
+main,1,INSERT INTO private.api_request_activi,2662,2662,177.47,0.39,1690634
+main,2,UPDATE public.api_tokens,2662,2662,4304.99,29.72,360416
+main,2,INSERT INTO public.api_usage_daily (,2662,2662,50.1,0.12,400790
+main,2,INSERT INTO private.api_request_activi,2662,2662,189.63,0.84,1688280
+main,3,UPDATE public.api_tokens,2662,2662,4034.88,25.39,360128
+main,3,INSERT INTO public.api_usage_daily (,2662,2662,49.41,0.13,396643
+main,3,INSERT INTO private.api_request_activi,2662,2662,181.71,0.67,1690458
+main,4,UPDATE public.api_tokens,2662,2662,12659.45,94.78,363494
+main,4,INSERT INTO public.api_usage_daily (,2662,2662,53.22,0.19,396588
+main,4,INSERT INTO private.api_request_activi,2662,2662,190.45,0.39,1691086
+draft,1,UPDATE public.api_tokens,2662,2662,3841.07,26.52,339829
+draft,1,INSERT INTO public.api_usage_daily (,2662,2662,51.52,0.18,400732
+draft,1,INSERT INTO private.api_request_activi,2662,2662,169.83,0.42,1695848
+draft,2,UPDATE public.api_tokens,2662,2662,4172.23,27.63,361413
+draft,2,INSERT INTO public.api_usage_daily (,2662,2662,50.07,0.15,406598
+draft,2,INSERT INTO private.api_request_activi,2662,2662,182.96,0.3,1690066
+draft,3,UPDATE public.api_tokens,2662,2662,4276.22,29.14,362061
+draft,3,INSERT INTO public.api_usage_daily (,2662,2662,50.42,0.18,398876
+draft,3,INSERT INTO private.api_request_activi,2662,2662,188.1,1.2,1705196
+draft,4,UPDATE public.api_tokens,2662,2662,15335.06,96.18,363933
+draft,4,INSERT INTO public.api_usage_daily (,2662,2662,56.78,0.14,406439
+draft,4,INSERT INTO private.api_request_activi,2662,2662,195.32,0.29,1686842
+lean,1,UPDATE public.api_tokens,2662,2662,1559.83,17.15,329466
+lean,1,INSERT INTO public.api_usage_daily (,2662,2662,54.95,0.14,402088
+lean,1,INSERT INTO quota_lab.daily_usage AS q,2662,2437,4994.09,29.64,332253
+lean,1,INSERT INTO private.api_request_activi,2662,2662,206.53,0.51,1697410
+lean,2,UPDATE public.api_tokens,2662,2662,1634.73,13.91,341817
+lean,2,INSERT INTO public.api_usage_daily (,2662,2662,48.94,0.14,400855
+lean,2,INSERT INTO quota_lab.daily_usage AS q,2662,2437,4523.7,24.11,332207
+lean,2,INSERT INTO private.api_request_activi,2662,2662,182.91,0.26,1699016
+lean,3,UPDATE public.api_tokens,2662,2662,1620.84,31.38,333911
+lean,3,INSERT INTO public.api_usage_daily (,2662,2662,49.25,0.14,397599
+lean,3,INSERT INTO quota_lab.daily_usage AS q,2662,2437,3983.05,20.73,332940
+lean,3,INSERT INTO private.api_request_activi,2662,2662,181.36,0.32,1686344
+lean,4,UPDATE public.api_tokens,2662,2662,3571.41,68.9,328919
+lean,4,INSERT INTO public.api_usage_daily (,2662,2662,55.16,0.11,405255
+lean,4,INSERT INTO quota_lab.daily_usage AS q,2662,2437,20635.95,116.45,331860
+lean,4,INSERT INTO private.api_request_activi,2662,2662,202.89,0.61,1704512
+full,1,UPDATE public.api_tokens,2662,2662,36.9,1.46,308003
+full,1,INSERT INTO public.api_usage_daily (,2662,2662,37.91,0.11,397369
+full,1,INSERT INTO quota_lab.daily_usage AS q,2662,2437,5015.75,25.73,332058
+full,1,INSERT INTO private.api_request_activi,2662,2662,224.4,0.34,1690096
+full,2,UPDATE public.api_tokens,2662,2662,38.07,1.57,293832
+full,2,INSERT INTO public.api_usage_daily (,2662,2662,39.56,0.21,403189
+full,2,INSERT INTO quota_lab.daily_usage AS q,2662,2437,5337.1,27.41,332980
+full,2,INSERT INTO private.api_request_activi,2662,2662,223.47,0.31,1697510
+full,3,UPDATE public.api_tokens,2662,2662,42.28,1.44,295113
+full,3,INSERT INTO public.api_usage_daily (,2662,2662,37.04,0.14,395992
+full,3,INSERT INTO quota_lab.daily_usage AS q,2662,2437,4841.81,24.63,330596
+full,3,INSERT INTO private.api_request_activi,2662,2662,214.27,0.45,1684914
+full,4,UPDATE public.api_tokens,2662,2662,38.52,1.06,296462
+full,4,INSERT INTO public.api_usage_daily (,2662,2662,37.71,0.15,399577
+full,4,INSERT INTO quota_lab.daily_usage AS q,2662,2437,5316.73,31.29,332051
+full,4,INSERT INTO private.api_request_activi,2662,2662,227.88,0.62,1689724

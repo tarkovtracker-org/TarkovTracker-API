@@ -1,0 +1,88 @@
+waiting for server to start.... done
+server started
+                                                                                                                                                                 authenticate_api_token_v2                                                                                                                                                                 | ?column? | has_function_privilege
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+----------+------------------------
+ {"note": null, "tier": "free", "user_id": "00000000-0000-0000-0000-000000000001", "token_id": "4eefbb04-9d53-470d-9d06-ca475e28be4a", "game_mode": "pvp", "is_active": true, "usage_day": "2027-01-02", "created_at": null, "expires_at": null, "daily_reads": 4, "permissions": ["GP", "WP"], "usage_count": 0, "daily_writes": 8, "last_used_at": null} | t        | f
+(1 row)
+
+ octet_length | octet_length
+--------------+--------------
+          281 |          345
+(1 row)
+
+CREATE TABLE
+pgbench (17.11)
+transaction type: hot-account.pgbench.sql
+scaling factor: 1
+query mode: simple
+number of clients: 32
+number of threads: 4
+maximum number of tries: 1
+number of transactions per client: 100
+number of transactions actually processed: 3200/3200
+number of failed transactions: 0 (0.000%)
+latency average = 17.839 ms
+initial connection time = 10.212 ms
+tps = 1793.852691 (without initial connection time)
+ allowed | count
+---------+-------
+ f       |  2200
+ t       |  1000
+(2 rows)
+
+authenticate_api_token
+pgbench (17.11)
+transaction type: /tmp/q.sql
+scaling factor: 1
+query mode: prepared
+number of clients: 1
+number of threads: 1
+maximum number of tries: 1
+number of transactions per client: 4000
+number of transactions actually processed: 4000/4000
+number of failed transactions: 0 (0.000%)
+latency average = 0.119 ms
+initial connection time = 1.051 ms
+tps = 8414.303474 (without initial connection time)
+authenticate_api_token_v2
+pgbench (17.11)
+transaction type: /tmp/q.sql
+scaling factor: 1
+query mode: prepared
+number of clients: 1
+number of threads: 1
+maximum number of tries: 1
+number of transactions per client: 4000
+number of transactions actually processed: 4000/4000
+number of failed transactions: 0 (0.000%)
+latency average = 0.225 ms
+initial connection time = 1.114 ms
+tps = 4439.092871 (without initial connection time)
+authenticate_api_token_v2
+pgbench (17.11)
+transaction type: /tmp/q.sql
+scaling factor: 1
+query mode: prepared
+number of clients: 1
+number of threads: 1
+maximum number of tries: 1
+number of transactions per client: 4000
+number of transactions actually processed: 4000/4000
+number of failed transactions: 0 (0.000%)
+latency average = 0.241 ms
+initial connection time = 1.197 ms
+tps = 4155.019627 (without initial connection time)
+authenticate_api_token
+pgbench (17.11)
+transaction type: /tmp/q.sql
+scaling factor: 1
+query mode: prepared
+number of clients: 1
+number of threads: 1
+maximum number of tries: 1
+number of transactions per client: 4000
+number of transactions actually processed: 4000/4000
+number of failed transactions: 0 (0.000%)
+latency average = 0.122 ms
+initial connection time = 1.588 ms
+tps = 8229.368972 (without initial connection time)

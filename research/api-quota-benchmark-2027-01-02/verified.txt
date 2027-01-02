@@ -1,0 +1,17 @@
+main 1 timing, CPU, SQL, headers OK
+main 2 timing, CPU, SQL, headers OK
+main 3 timing, CPU, SQL, headers OK
+main 4 timing, CPU, SQL, headers OK
+draft 1 timing, CPU, SQL, headers OK
+draft 2 timing, CPU, SQL, headers OK
+draft 3 timing, CPU, SQL, headers OK
+draft 4 timing, CPU, SQL, headers OK
+lean 1 timing, CPU, SQL, headers OK
+lean 2 timing, CPU, SQL, headers OK
+lean 3 timing, CPU, SQL, headers OK
+lean 4 timing, CPU, SQL, headers OK
+full 1 timing, CPU, SQL, headers OK
+full 2 timing, CPU, SQL, headers OK
+full 3 timing, CPU, SQL, headers OK
+full 4 timing, CPU, SQL, headers OK
+All proof, socket, pressure, tier and rollover assertions passed

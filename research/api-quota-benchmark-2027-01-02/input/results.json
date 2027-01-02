@@ -1,0 +1,288 @@
+{
+  "revisions": {
+    "main": "dd92bd9d7a462321f94954d48b755baf58bad126",
+    "draft": "259580c07bce32c3dee98e5287e820f004e577f3",
+    "revised": "2b5f4e8a07c69e2f626d40ff3d151d8dcfb1cd94",
+    "tracker": "fe895444bcdc811e21671a726c167ddfa5af1c17",
+    "migrationMerge": "67843ea6e51f233edff706702a30a3d57cb0092b",
+    "atomicLab": "e03e2f19987b757dcb28430d93396fa964bfae21"
+  },
+  "runtime": "Node 24.21.0, pnpm 11.14.0, frozen lockfile per revision. Workerd local only. All upstream data synthetic. Latency in ms.",
+  "entryPoint": {
+    "draft": {
+      "burst-write": {
+        "admitted": 16,
+        "denied": 0,
+        "final": 115,
+        "remaining": [
+          "0"
+        ],
+        "throttled": 0
+      },
+      "burst-read": {
+        "admitted": 16,
+        "denied": 0,
+        "final": 1015,
+        "remaining": [
+          "0"
+        ],
+        "throttled": 0
+      },
+      "loss": {
+        "failed": [
+          500,
+          "0"
+        ],
+        "next": [
+          400,
+          "0"
+        ]
+      },
+      "rollback": {
+        "last": [
+          400,
+          "0"
+        ],
+        "next": [
+          400,
+          "0"
+        ]
+      },
+      "disconnect": {
+        "committed": 1,
+        "next": [
+          429,
+          "0"
+        ]
+      },
+      "normal": {
+        "p50": 3.9477450000003955,
+        "p95": 5.729409999999916,
+        "authCalls": 220
+      },
+      "fallback": {
+        "p50": 6.668911999999182,
+        "p95": 9.895893999999316,
+        "authCalls": 440
+      }
+    },
+    "main": {
+      "burst-write": {
+        "admitted": 1,
+        "denied": 15,
+        "final": 100,
+        "remaining": [
+          "0"
+        ],
+        "throttled": 15
+      },
+      "burst-read": {
+        "admitted": 1,
+        "denied": 15,
+        "final": 1000,
+        "remaining": [
+          "0"
+        ],
+        "throttled": 15
+      },
+      "loss": {
+        "failed": [
+          500,
+          "0"
+        ],
+        "next": [
+          429,
+          "0"
+        ]
+      },
+      "rollback": {
+        "last": [
+          400,
+          "0"
+        ],
+        "next": [
+          429,
+          "0"
+        ]
+      },
+      "disconnect": {
+        "committed": 1,
+        "next": [
+          429,
+          "0"
+        ]
+      },
+      "normal": {
+        "p50": 8.249794000000293,
+        "p95": 11.04896699999972,
+        "authCalls": 220
+      },
+      "fallback": {
+        "p50": 8.425212000000101,
+        "p95": 11.811967999999979,
+        "authCalls": 220
+      }
+    },
+    "revised": {
+      "burst-write": {
+        "admitted": 1,
+        "denied": 15,
+        "final": 100,
+        "remaining": [
+          "0"
+        ],
+        "throttled": 15
+      },
+      "burst-read": {
+        "admitted": 1,
+        "denied": 15,
+        "final": 1000,
+        "remaining": [
+          "0"
+        ],
+        "throttled": 15
+      },
+      "loss": {
+        "failed": [
+          500,
+          "0"
+        ],
+        "next": [
+          429,
+          "0"
+        ]
+      },
+      "rollback": {
+        "last": [
+          400,
+          "0"
+        ],
+        "next": [
+          429,
+          "0"
+        ]
+      },
+      "disconnect": {
+        "committed": 1,
+        "next": [
+          429,
+          "0"
+        ]
+      },
+      "normal": {
+        "p50": 8.145881999998892,
+        "p95": 11.941984000000048,
+        "authCalls": 220
+      },
+      "fallback": {
+        "p50": 8.111088999999993,
+        "p95": 10.729700000001685,
+        "authCalls": 220
+      }
+    }
+  },
+  "firstDenials": {
+    "main": [
+      {
+        "n": 40,
+        "do": 40,
+        "p50": 8.026241000000027,
+        "p95": 9.475037000000157,
+        "auth": 90,
+        "accounting": 90
+      },
+      {
+        "n": 40,
+        "do": 40,
+        "p50": 7.182859000000008,
+        "p95": 8.973959999999806,
+        "auth": 90,
+        "accounting": 90
+      }
+    ],
+    "revised": [
+      {
+        "n": 40,
+        "do": 0,
+        "p50": 5.836637999999766,
+        "p95": 7.977963999999702,
+        "auth": 90,
+        "accounting": 90
+      },
+      {
+        "n": 40,
+        "do": 0,
+        "p50": 6.280694999999923,
+        "p95": 8.905505999999605,
+        "auth": 90,
+        "accounting": 90
+      }
+    ]
+  },
+  "replay": {
+    "main": [
+      {
+        "attribution": false,
+        "requests": 1223,
+        "doRequests": 1190,
+        "workerdProcessCpuMs": 4540
+      },
+      {
+        "attribution": true,
+        "requests": 1223,
+        "doRequests": 1190,
+        "workerdProcessCpuMs": 4840
+      }
+    ],
+    "revised": [
+      {
+        "attribution": false,
+        "requests": 1223,
+        "doRequests": 1189,
+        "workerdProcessCpuMs": 4910
+      },
+      {
+        "attribution": true,
+        "requests": 1223,
+        "doRequests": 1189,
+        "workerdProcessCpuMs": 4630
+      }
+    ]
+  },
+  "utcFirstWriteRemaining": {
+    "main": 99,
+    "draft": 98,
+    "revised": 99
+  },
+  "postgres": {
+    "localVersion": "17.11",
+    "tableRows": 180000,
+    "v1MeanMs": [
+      0.119,
+      0.122
+    ],
+    "v2MeanMs": [
+      0.225,
+      0.241
+    ],
+    "jsonbTextBytes": [
+      281,
+      345
+    ],
+    "atomicLab": {
+      "attempts": 3200,
+      "admitted": 1000,
+      "denied": 2200,
+      "clients": 32,
+      "meanMsIncludingOutcomeInsert": 17.839
+    }
+  },
+  "notes": [
+    "Each burst starts one below the limit. Reporting was held until all 16 responses arrived. Writes use an invalid level, so 400 means admitted.",
+    "Loss injects both a handler 500 and a reporting 500. Rollback simulates PGRST202 after the last admission on v2. Main and revised never call v2.",
+    "GET /token latency excludes background drain. Two 220-call phases, each with 20 warmups. Fallback forces a missing v2 RPC only on the draft. Mock upstream times exclude database query cost.",
+    "First denials include background drain. Per run 45 new accounts, 5 warmups excluded. Each DO is preloaded to 99 of 100, then one final admission and one denial.",
+    "The atomic lab is a separate SQL experiment. Its timing is not comparable to the single-client auth benchmark.",
+    "No live deployment, production data, actual billing, or guarantee of successful accounting after runtime termination."
+  ]
+}

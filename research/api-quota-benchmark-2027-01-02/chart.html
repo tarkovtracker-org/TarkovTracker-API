@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;font:13px var(--font-sans);color:var(--foreground)}h3{font-size:15px;margin:0 0 8px} .legend{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:14px}.legend span{display:flex;align-items:center;gap:6px}i{display:block;height:10px;width:10px;border-radius:2px}.draft{background:var(--chart-1)}.pg{background:var(--chart-2)}section{margin:0 0 14px}.bars{display:grid;grid-template-columns:1fr 50px;gap:5px 8px;align-items:center;margin:5px 0}b{height:10px;border-radius:2px}strong{font:12px var(--font-mono);text-align:right}small{color:var(--muted-foreground);font-size:12px;line-height:1.45}hr{border:0;border-top:1px solid var(--border);margin:14px 0}
+</style></head><body>
+<h3>Local response p95 in milliseconds · lower is faster</h3>
+<div class="legend"><span><i class="draft"></i>Draft #96 · DO</span><span><i class="pg"></i>PostgreSQL · transactional usage</span></div>
+<div id="plot"></div>
+<small>Replay uses the median of four run-level p95s. Direct HTTP uses 256 token reads per option. Hot writes use 128 requests per option, 32 at a time. The 5 ms pause holds database locks in each writing RPC.</small>
+<script>for(const [name,a,b] of [['Mixed replay, all phases',144.5,99.8],['Direct HTTP · 8 concurrent token reads',19.53,49.04],['Hot account · 32 concurrent writes',63.95,39.54],['Same writes · 5 ms added inside transactions',58.86,187.03]]){document.getElementById('plot').insertAdjacentHTML('beforeend','<section>'+name+'<div class="bars"><b class="draft" style="width:'+a/2+'%"></b><strong>'+a.toFixed(1)+'</strong><b class="pg" style="width:'+b/2+'%"></b><strong>'+b.toFixed(1)+'</strong></div></section>')}</script></body></html>

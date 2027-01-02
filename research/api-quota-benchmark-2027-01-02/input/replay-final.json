@@ -1,0 +1,813 @@
+{
+  "concurrency": 8,
+  "runs": [
+    {
+      "attribution": false,
+      "eligible": 1222,
+      "workerdProcessCpuMs": 4910,
+      "workerdProcessCpuMsPer1000Requests": 4014.7179067865904,
+      "diagnosticEvents": 0,
+      "diagnosticEventBytes": 0,
+      "phases": [
+        {
+          "name": "cold",
+          "route": "GET /progress",
+          "requests": 12,
+          "status": 200,
+          "responseBytes": {
+            "total": 40168,
+            "p50": 384,
+            "p95": 10692
+          },
+          "doRequests": 12,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 12,
+              "responseBytes": 2520
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_progress_task_id_aliases": {
+              "calls": 1,
+              "responseBytes": 145
+            },
+            "GET json.tarkov.dev/pve/tasks": {
+              "calls": 1,
+              "responseBytes": 25550
+            },
+            "GET json.tarkov.dev/pve/hideout": {
+              "calls": 1,
+              "responseBytes": 45
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 4,
+              "responseBytes": 4
+            },
+            "GET json.tarkov.dev/regular/tasks": {
+              "calls": 1,
+              "responseBytes": 25550
+            },
+            "GET json.tarkov.dev/regular/hideout": {
+              "calls": 1,
+              "responseBytes": 45
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 12,
+              "responseBytes": 34398
+            },
+            "GET json.tarkov.dev/pvp-season/tasks": {
+              "calls": 1,
+              "responseBytes": 25550
+            },
+            "GET json.tarkov.dev/pvp-season/hideout": {
+              "calls": 1,
+              "responseBytes": 45
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 12,
+              "responseBytes": 240
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 12,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 284.02129200000013,
+            "responseAndBackgroundMs": {
+              "total": 1711.835776,
+              "p50": 155.16927800000008,
+              "p95": 173.35296799999992
+            },
+            "doFetchWallMs": {
+              "total": 356,
+              "p50": 30,
+              "p95": 50
+            }
+          }
+        },
+        {
+          "name": "hot-full",
+          "route": "GET /progress",
+          "requests": 96,
+          "status": 200,
+          "responseBytes": {
+            "total": 321344,
+            "p50": 384,
+            "p95": 10692
+          },
+          "doRequests": 96,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 96,
+              "responseBytes": 20160
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 96,
+              "responseBytes": 11040
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 32,
+              "responseBytes": 32
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 96,
+              "responseBytes": 8064
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 96,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 627.7734189999999,
+            "responseAndBackgroundMs": {
+              "total": 4137.789008999999,
+              "p50": 42.262190000000146,
+              "p95": 56.1086049999999
+            },
+            "doFetchWallMs": {
+              "total": 427,
+              "p50": 4,
+              "p95": 7
+            }
+          }
+        },
+        {
+          "name": "hot-conditional",
+          "route": "GET /progress",
+          "requests": 96,
+          "status": 304,
+          "responseBytes": {
+            "total": 0,
+            "p50": 0,
+            "p95": 0
+          },
+          "doRequests": 96,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 96,
+              "responseBytes": 20160
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 96,
+              "responseBytes": 11040
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 32,
+              "responseBytes": 32
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 96,
+              "responseBytes": 8064
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 96,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 567.6242049999996,
+            "responseAndBackgroundMs": {
+              "total": 3758.881365999999,
+              "p50": 38.57414299999982,
+              "p95": 49.60762499999964
+            },
+            "doFetchWallMs": {
+              "total": 373,
+              "p50": 4,
+              "p95": 7
+            }
+          }
+        },
+        {
+          "name": "upstream-error",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 500,
+          "responseBytes": {
+            "total": 49,
+            "p50": 49,
+            "p95": 49
+          },
+          "doRequests": 1,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 1,
+              "responseBytes": 208
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 1,
+              "responseBytes": 38
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 1,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 15.633507000000009,
+            "responseAndBackgroundMs": {
+              "total": 15.623497999999927,
+              "p50": 15.623497999999927,
+              "p95": 15.623497999999927
+            },
+            "doFetchWallMs": {
+              "total": 2,
+              "p50": 2,
+              "p95": 2
+            }
+          }
+        },
+        {
+          "name": "client-retry",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 304,
+          "responseBytes": {
+            "total": 0,
+            "p50": 0,
+            "p95": 0
+          },
+          "doRequests": 1,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 1,
+              "responseBytes": 208
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 1,
+              "responseBytes": 115
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 1,
+              "responseBytes": 84
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 1,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 12.89364999999998,
+            "responseAndBackgroundMs": {
+              "total": 12.878366999999798,
+              "p50": 12.878366999999798,
+              "p95": 12.878366999999798
+            },
+            "doFetchWallMs": {
+              "total": 1,
+              "p50": 1,
+              "p95": 1
+            }
+          }
+        },
+        {
+          "name": "anonymous",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 401,
+          "responseBytes": {
+            "total": 40,
+            "p50": 40,
+            "p95": 40
+          },
+          "doRequests": 0,
+          "upstream": {},
+          "timing": {
+            "elapsedMs": 3.1715119999998933,
+            "responseAndBackgroundMs": {
+              "total": 3.162927000000309,
+              "p50": 3.162927000000309,
+              "p95": 3.162927000000309
+            },
+            "doFetchWallMs": {
+              "total": 0,
+              "p50": null,
+              "p95": null
+            }
+          }
+        },
+        {
+          "name": "hot-key-fill",
+          "route": "GET /progress",
+          "requests": 983,
+          "status": 304,
+          "responseBytes": {
+            "total": 0,
+            "p50": 0,
+            "p95": 0
+          },
+          "doRequests": 983,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 983,
+              "responseBytes": 211345
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 983,
+              "responseBytes": 983
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 983,
+              "responseBytes": 113045
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 983,
+              "responseBytes": 82572
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 983,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 5714.851210000001,
+            "responseAndBackgroundMs": {
+              "total": 40452.62456999995,
+              "p50": 40.10399400000006,
+              "p95": 55.844936000000416
+            },
+            "doFetchWallMs": {
+              "total": 6318,
+              "p50": 7,
+              "p95": 10
+            }
+          }
+        },
+        {
+          "name": "first-quota-denial",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 429,
+          "responseBytes": {
+            "total": 175,
+            "p50": 175,
+            "p95": 175
+          },
+          "doRequests": 0,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 1,
+              "responseBytes": 215
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 1,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 7.379360999999335,
+            "responseAndBackgroundMs": {
+              "total": 7.371149000000514,
+              "p50": 7.371149000000514,
+              "p95": 7.371149000000514
+            },
+            "doFetchWallMs": {
+              "total": 0,
+              "p50": null,
+              "p95": null
+            }
+          }
+        },
+        {
+          "name": "cached-quota-denial",
+          "route": "GET /progress",
+          "requests": 32,
+          "status": 429,
+          "responseBytes": {
+            "total": 5600,
+            "p50": 175,
+            "p95": 175
+          },
+          "doRequests": 0,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 32,
+              "responseBytes": 6880
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 32,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 80.52635999999984,
+            "responseAndBackgroundMs": {
+              "total": 588.8151780000026,
+              "p50": 18.690440000000308,
+              "p95": 21.73473600000034
+            },
+            "doFetchWallMs": {
+              "total": 0,
+              "p50": null,
+              "p95": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "attribution": true,
+      "eligible": 1222,
+      "workerdProcessCpuMs": 4630,
+      "workerdProcessCpuMsPer1000Requests": 3785.772690106296,
+      "diagnosticEvents": 125,
+      "diagnosticEventBytes": 18629,
+      "phases": [
+        {
+          "name": "cold",
+          "route": "GET /progress",
+          "requests": 12,
+          "status": 200,
+          "responseBytes": {
+            "total": 40168,
+            "p50": 384,
+            "p95": 10692
+          },
+          "doRequests": 12,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 12,
+              "responseBytes": 2520
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_progress_task_id_aliases": {
+              "calls": 1,
+              "responseBytes": 145
+            },
+            "GET json.tarkov.dev/pve/tasks": {
+              "calls": 1,
+              "responseBytes": 25550
+            },
+            "GET json.tarkov.dev/pve/hideout": {
+              "calls": 1,
+              "responseBytes": 45
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 4,
+              "responseBytes": 4
+            },
+            "GET json.tarkov.dev/regular/tasks": {
+              "calls": 1,
+              "responseBytes": 25550
+            },
+            "GET json.tarkov.dev/regular/hideout": {
+              "calls": 1,
+              "responseBytes": 45
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 12,
+              "responseBytes": 34398
+            },
+            "GET json.tarkov.dev/pvp-season/tasks": {
+              "calls": 1,
+              "responseBytes": 25550
+            },
+            "GET json.tarkov.dev/pvp-season/hideout": {
+              "calls": 1,
+              "responseBytes": 45
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 12,
+              "responseBytes": 240
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 12,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 282.7854920000009,
+            "responseAndBackgroundMs": {
+              "total": 1781.8744129999977,
+              "p50": 169.87095299999964,
+              "p95": 189.71935699999995
+            },
+            "doFetchWallMs": {
+              "total": 368,
+              "p50": 32,
+              "p95": 47
+            }
+          }
+        },
+        {
+          "name": "hot-full",
+          "route": "GET /progress",
+          "requests": 96,
+          "status": 200,
+          "responseBytes": {
+            "total": 321344,
+            "p50": 384,
+            "p95": 10692
+          },
+          "doRequests": 96,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 96,
+              "responseBytes": 20160
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 96,
+              "responseBytes": 11040
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 32,
+              "responseBytes": 32
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 96,
+              "responseBytes": 8064
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 96,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 597.530949,
+            "responseAndBackgroundMs": {
+              "total": 3850.1526109999922,
+              "p50": 40.13976099999854,
+              "p95": 54.33460500000001
+            },
+            "doFetchWallMs": {
+              "total": 630,
+              "p50": 7,
+              "p95": 10
+            }
+          }
+        },
+        {
+          "name": "hot-conditional",
+          "route": "GET /progress",
+          "requests": 96,
+          "status": 304,
+          "responseBytes": {
+            "total": 0,
+            "p50": 0,
+            "p95": 0
+          },
+          "doRequests": 96,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 96,
+              "responseBytes": 20160
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 96,
+              "responseBytes": 11040
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 32,
+              "responseBytes": 32
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 96,
+              "responseBytes": 8064
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 96,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 578.4168390000013,
+            "responseAndBackgroundMs": {
+              "total": 3790.110299000007,
+              "p50": 39.00068399999873,
+              "p95": 50.434486000000106
+            },
+            "doFetchWallMs": {
+              "total": 20428,
+              "p50": 7,
+              "p95": 2849
+            }
+          }
+        },
+        {
+          "name": "upstream-error",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 500,
+          "responseBytes": {
+            "total": 49,
+            "p50": 49,
+            "p95": 49
+          },
+          "doRequests": 1,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 1,
+              "responseBytes": 208
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 1,
+              "responseBytes": 38
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 1,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 12.97186900000088,
+            "responseAndBackgroundMs": {
+              "total": 12.96459799999866,
+              "p50": 12.96459799999866,
+              "p95": 12.96459799999866
+            },
+            "doFetchWallMs": {
+              "total": 1,
+              "p50": 1,
+              "p95": 1
+            }
+          }
+        },
+        {
+          "name": "client-retry",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 304,
+          "responseBytes": {
+            "total": 0,
+            "p50": 0,
+            "p95": 0
+          },
+          "doRequests": 1,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 1,
+              "responseBytes": 208
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 1,
+              "responseBytes": 115
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 1,
+              "responseBytes": 84
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 1,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 13.549984999999651,
+            "responseAndBackgroundMs": {
+              "total": 13.542746999999508,
+              "p50": 13.542746999999508,
+              "p95": 13.542746999999508
+            },
+            "doFetchWallMs": {
+              "total": 2,
+              "p50": 2,
+              "p95": 2
+            }
+          }
+        },
+        {
+          "name": "anonymous",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 401,
+          "responseBytes": {
+            "total": 40,
+            "p50": 40,
+            "p95": 40
+          },
+          "doRequests": 0,
+          "upstream": {},
+          "timing": {
+            "elapsedMs": 3.703591999999844,
+            "responseAndBackgroundMs": {
+              "total": 3.696828000000096,
+              "p50": 3.696828000000096,
+              "p95": 3.696828000000096
+            },
+            "doFetchWallMs": {
+              "total": 0,
+              "p50": null,
+              "p95": null
+            }
+          }
+        },
+        {
+          "name": "hot-key-fill",
+          "route": "GET /progress",
+          "requests": 983,
+          "status": 304,
+          "responseBytes": {
+            "total": 0,
+            "p50": 0,
+            "p95": 0
+          },
+          "doRequests": 983,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 983,
+              "responseBytes": 211345
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/get_active_season_number": {
+              "calls": 983,
+              "responseBytes": 983
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/read_api_progress_v2": {
+              "calls": 983,
+              "responseBytes": 113045
+            },
+            "POST tarkovtracker.org/_internal/map-quest-availability": {
+              "calls": 983,
+              "responseBytes": 82572
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 983,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 5327.057347,
+            "responseAndBackgroundMs": {
+              "total": 37587.37596900004,
+              "p50": 37.77259099999901,
+              "p95": 49.32294799999909
+            },
+            "doFetchWallMs": {
+              "total": 5805,
+              "p50": 7,
+              "p95": 8
+            }
+          }
+        },
+        {
+          "name": "first-quota-denial",
+          "route": "GET /progress",
+          "requests": 1,
+          "status": 429,
+          "responseBytes": {
+            "total": 175,
+            "p50": 175,
+            "p95": 175
+          },
+          "doRequests": 0,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 1,
+              "responseBytes": 215
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 1,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 6.6237679999994725,
+            "responseAndBackgroundMs": {
+              "total": 6.616277000000991,
+              "p50": 6.616277000000991,
+              "p95": 6.616277000000991
+            },
+            "doFetchWallMs": {
+              "total": 0,
+              "p50": null,
+              "p95": null
+            }
+          }
+        },
+        {
+          "name": "cached-quota-denial",
+          "route": "GET /progress",
+          "requests": 32,
+          "status": 429,
+          "responseBytes": {
+            "total": 5600,
+            "p50": 175,
+            "p95": 175
+          },
+          "doRequests": 0,
+          "upstream": {
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/authenticate_api_token": {
+              "calls": 32,
+              "responseBytes": 6880
+            },
+            "POST supabase.cost-replay.invalid/rest/v1/rpc/record_api_gateway_accounting": {
+              "calls": 32,
+              "responseBytes": 0
+            }
+          },
+          "timing": {
+            "elapsedMs": 79.87498500000038,
+            "responseAndBackgroundMs": {
+              "total": 583.6776730000038,
+              "p50": 19.68822899999941,
+              "p95": 20.849937999999383
+            },
+            "doFetchWallMs": {
+              "total": 0,
+              "p50": null,
+              "p95": null
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
