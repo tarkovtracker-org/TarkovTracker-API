@@ -276,8 +276,6 @@ const createBaseFetchMock = ({
   });
 beforeEach(() => {
   clearDailyDenials();
-  deleteMemoryCache('user-display:user-1');
-  deleteMemoryCache('user-display:user-2');
   catalogMemoryCache.delete('tarkov:tasks:regular');
   catalogMemoryCache.delete('tarkov:tasks:pve');
   catalogMemoryCache.delete('tarkov:tasks:pvp-season');
@@ -2176,13 +2174,12 @@ describe('api-gateway', () => {
         user_id: teamCaller,
         game_edition: 2,
         progress_data: { level: 20, displayName: ' Stored ' },
-        fallback_display_name: 'Ignored',
       };
       const other = {
         user_id: 'bbbbbbbb-0000-0000-0000-000000000002',
         game_edition: 5,
         progress_data: null,
-        fallback_display_name: 'Teammate',
+        fallback_display_name: 'Account Name',
       };
       let snapshot = { revision: '1'.repeat(32), members: [caller, other] };
       const usage = usageToday(989);
@@ -2200,7 +2197,7 @@ describe('api-gateway', () => {
       expect(JSON.parse(new TextDecoder().decode(bytes))).toMatchObject({
         data: [
           { userId: teamCaller, displayName: 'Stored', playerLevel: 20, gameEdition: 2 },
-          { userId: other.user_id, displayName: 'Teammate', playerLevel: 1, gameEdition: 5 },
+          { userId: other.user_id, displayName: `${mode === 'seasonal' ? 'SZN' : mode.toUpperCase()}-PMC-bbbbbb`, playerLevel: 1, gameEdition: 5 },
         ],
         meta: { self: teamCaller, hiddenTeammates: [] },
       });
@@ -2249,33 +2246,35 @@ describe('api-gateway', () => {
     expect(result.headers.get('X-RateLimit-Remaining')).toBe('10');
     expect(upstream.mock.calls.some(([url]) => String(url).includes('team_memberships'))).toBe(false);
   });
-  it('falls back to the auth display name for a legacy non-string teammate name', async () => {
+  it('uses a generated name, never the auth name, for a legacy unnamed teammate', async () => {
     const baseFetch = createBaseFetchMock({
       permissions: ['TP'],
       teamId: 'team-1',
       teamMembers: ['user-1', 'user-2'],
     });
-    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const upstream = vi.fn(async (input: string, init?: RequestInit) => {
       const url = new URL(input);
       if (url.pathname.endsWith('/user_game_mode_progress')) {
         return jsonResponse([
-          { user_id: 'user-1', progress_data: { displayName: 'Teammate', level: 6 } },
+          { user_id: 'user-1', progress_data: { displayName: 'Chosen', level: 6 } },
           { user_id: 'user-2', progress_data: { displayName: 42, level: 7 } },
         ]);
       }
       if (url.pathname.endsWith('/auth/v1/admin/users/user-2')) {
-        return jsonResponse({ user_metadata: { full_name: 'Recovered Name' } });
+        return jsonResponse({ user_metadata: { full_name: 'Account Name' } });
       }
       return baseFetch(input, init);
     });
+    vi.stubGlobal('fetch', upstream);
     const response = await worker.fetch(teamProgressRequest(), BASE_ENV);
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
       data: [
-        { userId: 'user-1', displayName: 'Teammate', playerLevel: 6 },
-        { userId: 'user-2', displayName: 'Recovered Name', playerLevel: 7 },
+        { userId: 'user-1', displayName: 'Chosen', playerLevel: 6 },
+        { userId: 'user-2', displayName: 'PVP-PMC-user-2', playerLevel: 7 },
       ],
     });
+    expect(upstream.mock.calls.some(([url]) => url.includes('/auth/v1/admin/users/'))).toBe(false);
   });
   it('keeps team order and the ETag stable across membership response order changes', async () => {
     const baseFetch = createBaseFetchMock({ permissions: ['TP'], teamId: 'team-1' });
@@ -2303,63 +2302,34 @@ describe('api-gateway', () => {
     });
     expect(orders).toEqual(['user_id.asc', 'user_id.asc']);
   });
-  const metadataCases = [
-    { provider: 'email', metadata: { full_name: 'QA Member' }, expected: 'QA Member' },
-    { provider: 'discord', metadata: { name: 'Legacy#1234' }, expected: 'Legacy' },
-    {
-      provider: 'twitch',
-      metadata: { preferred_username: 'streamer', full_name: 'Streamer Name' },
-      expected: 'Streamer Name',
-    },
-  ];
-  for (const mode of ['pvp', 'pve', 'seasonal'] as const) {
-    it.each(
-      metadataCases.flatMap((scenario) =>
-        (['team', 'personal'] as const).map((first) => ({ ...scenario, first }))
-      )
-    )(
-      `shares provider metadata after $first progress warms the cache (${mode}, $provider)`,
-      async ({ provider, metadata, expected, first }) => {
-        const baseFetch = createBaseFetchMock({
-          permissions: ['GP', 'TP'],
-          gameMode: mode,
-          teamId: 'team-1',
-        });
-        const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-          const url = new URL(String(input));
-          if (url.pathname.includes('/auth/v1/admin/users/')) {
-            return jsonResponse({
-              email: 'qa@example.invalid',
-              app_metadata: { provider },
-              user_metadata: metadata,
-            });
-          }
-          if (url.pathname.endsWith('/rest/v1/user_game_mode_progress')) {
-            const filter = url.searchParams.get('user_id') ?? '';
-            const ids = filter.startsWith('eq.') ? [filter.slice(3)] : ['user-1', 'user-2'];
-            return jsonResponse(ids.map((id) => ({ user_id: id, progress_data: { level: 1 } })));
-          }
-          return baseFetch(input, init);
-        });
-        vi.stubGlobal('fetch', fetchMock);
-        const order = first === 'team' ? ['team', 'personal'] : ['personal', 'team'];
-        for (const kind of order) {
-          const request = kind === 'team' ? teamProgressRequest(mode) : progressRequest(mode);
-          const res = await worker.fetch(request, BASE_ENV);
-          expect(res.status).toBe(200);
-          const body = (await res.json()) as {
-            data: { displayName: string } | Array<{ displayName: string }>;
-          };
-          const rows = Array.isArray(body.data) ? body.data : [body.data];
-          expect(rows).toHaveLength(kind === 'team' ? 2 : 1);
-          expect(rows.map((row) => row.displayName)).toEqual(rows.map(() => expected));
-        }
-        expect(
-          fetchMock.mock.calls.filter(([url]) => String(url).includes('/auth/v1/admin/users/'))
-        ).toHaveLength(2);
+  it.each([
+    ['pvp', 'PVP-PMC-user-1', 'PVP-PMC-user-2'],
+    ['pve', 'PVE-PMC-user-1', 'PVE-PMC-user-2'],
+    ['seasonal', 'SZN-PMC-user-1', 'SZN-PMC-user-2'],
+  ] as const)('generates %s names on legacy reads without asking Auth', async (mode, self, teammate) => {
+    const baseFetch = createBaseFetchMock({
+      permissions: ['GP', 'TP'],
+      gameMode: mode,
+      teamId: 'team-1',
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/rest/v1/user_game_mode_progress')) {
+        const filter = url.searchParams.get('user_id') ?? '';
+        const ids = filter.startsWith('eq.') ? [filter.slice(3)] : ['user-1', 'user-2'];
+        return jsonResponse(ids.map((id) => ({ user_id: id, progress_data: { level: 1 } })));
       }
-    );
-  }
+      return baseFetch(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const personal = await worker.fetch(progressRequest(mode), BASE_ENV);
+    await expect(personal.json()).resolves.toMatchObject({ data: { displayName: self } });
+    const team = await worker.fetch(teamProgressRequest(mode), BASE_ENV);
+    await expect(team.json()).resolves.toMatchObject({
+      data: [{ displayName: self }, { displayName: teammate }],
+    });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/auth/v1/'))).toBe(false);
+  });
   it.each([
     ['pvp', 0],
     ['pve', 0],
@@ -2602,7 +2572,7 @@ describe('api-gateway', () => {
     });
     const result = await worker.fetch(progressRequest(), BASE_ENV);
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ data: { displayName: 'user-1', playerLevel: 12 } });
+    expect(await result.json()).toMatchObject({ data: { displayName: 'PVP-PMC-user-1', playerLevel: 12 } });
   });
   it('gzips large /progress responses when the client accepts gzip', async () => {
     vi.stubGlobal(

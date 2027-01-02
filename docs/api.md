@@ -52,6 +52,11 @@ Use `userId` to identify the player whose progress you are reading. On `GET /pro
 each `data[].userId` identifies that row's owner. Match it against `meta.self` to find the
 caller's row regardless of ordering. See [response examples](progress-api.md#player-identity).
 
+`displayName` is the name the player chose for that mode: up to 15 letters, digits, `-` or `_`.
+Without a valid one it is generated from the mode and the first six characters of `userId`:
+`PVP-PMC-1a2b3c`, `PVE-PMC-1a2b3c` or `SZN-PMC-1a2b3c`. It never comes from the player's login
+account.
+
 ## Tokens
 
 Tokens are created and revoked in TarkovTracker (Settings → API Tokens) through its `token-create`
@@ -185,7 +190,9 @@ clients must not parse `500` bodies. Missing or malformed upstream task/hideout 
 With `TASK_ID_ALIASES_ENABLED=true`, the Worker reads the database's trusted, mode-scoped
 `get_progress_task_id_aliases()` manifest. Verified placeholders remain accepted permanently;
 responses and writes use their canonical task/objective IDs. A target in this manifest is valid
-even before it appears in the raw upstream catalog. All other IDs still require catalog membership.
+even before it appears in the raw upstream catalog. A newly published mapping can take up to ten
+minutes to reach every Worker isolate; until then, a write using its new canonical ID may be
+rejected if the catalog does not list that ID yet. All other IDs still require catalog membership.
 The last explicit state wins if a batch contains both identities for the same task.
 
 Reads (including teams) reconcile without modifying stored progress. The newest recorded edit wins
@@ -197,5 +204,5 @@ Database reconciliation under the progress-row lock also protects against older 
 The production Worker configuration enables this flag. The Worker leaves aliases disabled when
 the flag is unset. Any environment that enables it needs the matching Tracker schema and consumers. Verify authenticated reads with the ledger empty before
 publishing its first mappings and corresponding catalog definitions. Manifest reads are bounded
-to 256 KiB, cached for one minute per database origin, and fail closed after expiry if unavailable
+to 256 KiB, cached for ten minutes per database origin, and fail closed after expiry if unavailable
 or invalid. Publishing mappings does not require a bulk backfill.

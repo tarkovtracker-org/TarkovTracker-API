@@ -27,7 +27,6 @@ const member = {
   user_id: token.user_id,
   game_edition: 3,
   progress_data: { level: 12, taskCompletions: { old: { complete: true } } },
-  fallback_display_name: null,
 };
 const other = { ...member, user_id: '23456789-0000-0000-0000-000000000002' };
 const snapshot = { revision: 'a'.repeat(32), members: [member] };
@@ -51,7 +50,7 @@ describe('team progress validators', () => {
     const upstream = vi.fn(async () => Response.json(snapshot));
     vi.stubGlobal('fetch', upstream);
     const first = await read();
-    expect(decode(first.payload)).toMatchObject({ data: [{ displayName: '123456' }] });
+    expect(decode(first.payload)).toMatchObject({ data: [{ displayName: 'PVP-PMC-123456' }] });
     expect(await read(first.etag)).toEqual({ payload: null, etag: first.etag });
     expect(transformProgress).toHaveBeenCalledTimes(1);
     vi.mocked(getTasks).mockResolvedValue([]);
@@ -67,11 +66,11 @@ describe('team progress validators', () => {
     expect(transformProgress).toHaveBeenCalledTimes(4);
     expect(upstream).toHaveBeenCalledTimes(5);
   });
-  it('uses fresh fallback names and editions, ignoring unmaterialized progress', async () => {
+  it('uses fresh chosen names and editions, ignoring unmaterialized progress', async () => {
     const upstream = vi.fn()
       .mockResolvedValueOnce(Response.json(snapshot))
       .mockResolvedValueOnce(Response.json({
-        revision: 'b'.repeat(32), members: [{ ...member, fallback_display_name: 'Renamed' }],
+        revision: 'b'.repeat(32), members: [{ ...member, progress_data: { ...member.progress_data, displayName: 'Renamed' } }],
       }))
       .mockResolvedValueOnce(Response.json({
         revision: 'c'.repeat(32),
@@ -84,9 +83,31 @@ describe('team progress validators', () => {
     expect(decode(renamed.payload)).toMatchObject({ data: [{ displayName: 'Renamed' }] });
     const reset = await read(renamed.etag);
     expect(decode(reset.payload)).toMatchObject({
-      data: [{ gameEdition: 5, playerLevel: 1, displayName: '123456' }],
+      data: [{ gameEdition: 5, playerLevel: 1, displayName: 'PVP-PMC-123456' }],
     });
     expect(upstream).toHaveBeenCalledTimes(3);
+  });
+  it.each([
+    ['pvp', 'PVP'],
+    ['pve', 'PVE'],
+    ['seasonal', 'SZN'],
+  ] as const)('ignores login account names in a %s snapshot', async (mode, prefix) => {
+    const members = [
+      { ...member, fallback_display_name: 'Own Account' },
+      { ...other, fallback_display_name: 'Jane Realname' },
+      {
+        ...other,
+        user_id: '34567890-0000-0000-0000-000000000003',
+        progress_data: { ...member.progress_data, displayName: 'Chosen' },
+        fallback_display_name: 'jane.private',
+      },
+    ];
+    vi.stubGlobal('fetch', async () => Response.json({ ...snapshot, members }));
+    const body = decode((await handleGetTeamProgress(env, token, mode)).payload);
+    expect(body.data.map((row: { displayName: string }) => row.displayName)).toEqual([
+      `${prefix}-PMC-123456`, `${prefix}-PMC-234567`, 'Chosen',
+    ]);
+    expect(JSON.stringify(body)).not.toMatch(/Own Account|Jane Realname|jane\.private/);
   });
   it('never reuses validators across callers, modes, databases, expiry or unconditional reads', async () => {
     vi.useFakeTimers();
@@ -121,7 +142,6 @@ describe('team RPC contract', () => {
       [], [null], [other], [member, member], [other, member], [member, { ...other, user_id: 'bad' }],
       ...[0, -1, 1.2, '2', null, undefined].map((game_edition) => [{ ...member, game_edition }]),
       ...[[], 'bad', false, undefined].map((progress_data) => [{ ...member, progress_data }]),
-      ...[{}, 42, undefined].map((fallback_display_name) => [{ ...member, fallback_display_name }]),
     ].map((members) => ({ ...snapshot, members })),
   ].map((value) => ({ value })))('rejects malformed snapshot case %$ without legacy reads', async ({ value }) => {
     const upstream = vi.fn(async () => Response.json(value));

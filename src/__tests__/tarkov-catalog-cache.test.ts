@@ -180,13 +180,13 @@ describe('gateway catalog cache', () => {
       skillOffsets: {},
     };
     expect(
-      transformProgress(progress, 'user', 1, tasks, []).tasksProgress.find(
+      transformProgress(progress, 'user', 1, tasks, [], 'pvp').tasksProgress.find(
         (task) => task.id === 'child'
       )?.invalid
     ).toBe(true);
     tasks[0]!.taskRequirements[0]!.status.push('failed');
     expect(
-      transformProgress(progress, 'user', 1, tasks, []).tasksProgress.find(
+      transformProgress(progress, 'user', 1, tasks, [], 'pvp').tasksProgress.find(
         (task) => task.id === 'child'
       )?.invalid
     ).toBeUndefined();

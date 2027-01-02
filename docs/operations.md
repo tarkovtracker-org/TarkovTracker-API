@@ -45,7 +45,7 @@ Never commit values.
 `SUPABASE_URL` must use HTTPS and contain no URL credentials. The gateway preserves its path
 prefix, discards query strings and fragments from the configured URL, and never follows upstream
 redirects. Required Supabase requests, including token authentication, have a 10-second deadline.
-Optional accounting, legacy tier and display-name requests retain their 3-second deadlines, and
+Optional accounting and legacy tier requests retain their 3-second deadlines, and
 alias-manifest reads retain 5 seconds.
 The Tracker quest availability lookup has a 2-second deadline, including the response body.
 
@@ -105,6 +105,9 @@ Workers Logs rounds invocation CPU down to whole milliseconds, so even unsampled
 match Cloudflare Billing. Never use an apparent reconciliation to claim exact per-caller costs.
 
 ### Open the local operator report
+
+For an identifier-free input and a repeatable local workload, see
+[Cost attribution and local replay](cost-attribution.md).
 
 From the API checkout, generate the synthetic example first:
 
@@ -355,7 +358,8 @@ consumers. Check the live RPC and its permissions before enabling the flag in an
 
 Start with an empty ledger and smoke-test authenticated progress reads on the active Worker. In a
 coordinated cutover, deploy the forward SQL manifest migration, publish the matching overlay and
-catalog definitions, and refresh metadata caches. Verify the exact ledger in all three modes,
+catalog definitions, and refresh metadata caches. Worker isolates cache the manifest for ten
+minutes, so wait that long after the migration. Verify the exact ledger in all three modes,
 then check a retired-ID write and a fresh canonical read. Keep every activated alias permanently.
 If recovery is needed, disable new writes and restore a compatible consumer. The rollout requires
 no bulk rewrite. See [Tracker #1302](https://github.com/tarkovtracker-org/TarkovTracker/issues/1302)

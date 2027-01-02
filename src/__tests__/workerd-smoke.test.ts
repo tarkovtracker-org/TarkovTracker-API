@@ -89,7 +89,7 @@ const createOutboundFetchMock = (
         {
           user_id: 'runtime-user',
           progress_data: {
-            displayName: 'Runtime Smoke',
+            displayName: 'Runtime-Smoke',
             level: 7,
             pmcFaction: 'USEC',
             taskCompletions: {},
@@ -465,7 +465,7 @@ describe('api-gateway workerd smoke', () => {
           const unchanged = args.p_known_revision === revision && args.p_known_game_edition === edition;
           return jsonResponse({
             revision, game_edition: edition, unchanged, tasks_require_trader_levels: true,
-            progress_data: unchanged ? null : { level, displayName: 'Runtime Smoke' },
+            progress_data: unchanged ? null : { level, displayName: 'Runtime-Smoke' },
           });
         }
         activity.push(args);
@@ -534,7 +534,7 @@ describe('api-gateway workerd smoke', () => {
         hideoutModulesProgress: [],
         hideoutPartsProgress: [],
         tradersProgress: [{ id: '54cb50c76803fa8b248b4571', level: 3, reputation: 0.41 }],
-        displayName: 'Runtime Smoke',
+        displayName: 'Runtime-Smoke',
         userId: 'runtime-user',
         playerLevel: 7,
         gameEdition: 1,

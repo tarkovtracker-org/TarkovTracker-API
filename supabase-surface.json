@@ -149,5 +149,5 @@
       "returns": "void"
     }
   },
-  "auth": ["admin/users"]
+  "auth": []
 }

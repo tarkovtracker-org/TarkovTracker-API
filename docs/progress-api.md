@@ -90,10 +90,8 @@ sequenceDiagram
    open when unavailable. See [rate limiting](rate-limiting.md#controls).
 5. **Data fetch.** `src/handlers/progress.ts` selects the token mode's
    `progress_data` from `user_game_mode_progress` using the mode's season number, selects only
-   account-wide `game_edition` from `user_progress`, resolves a display-name fallback from Supabase
-   Auth (24h cache). This optional lookup uses the existing three-second Supabase request
-   deadline, including body parsing; a timeout preserves the user-ID display fallback and is
-   not cached. It loads matching tasks/hideout metadata from `json.tarkov.dev` via
+   account-wide `game_edition` from `user_progress`, and returns the saved display name when it
+   follows the rule or a generated one otherwise. It loads matching tasks/hideout metadata from `json.tarkov.dev` via
    `src/services/tarkov.ts` (1h memory cache). New isolates first try a versioned, per-colo
    Cache API snapshot of the normalized public tasks/hideout data. A snapshot retains its
    original absolute expiry; restoring it never extends the one-hour freshness window.
@@ -164,10 +162,8 @@ sequenceDiagram
   shared by invalidation, app task actions, failed-state repair, and the Worker
 - `@tarkovtracker/progress-contracts/taskTransitions` — runtime-independent requested task-state writes
   used by Worker task writes
-- `@tarkovtracker/progress-contracts/userMetadata` — runtime-independent provider metadata parsing, shared with app
-  user hydration through `@tarkovtracker/progress-contracts/userMetadata` in Nuxt and the Worker
-- `src/utils/user-display-name.ts` — cached Auth metadata lookup shared by
-  personal and legacy team API progress
+- `@tarkovtracker/progress-contracts/displayName` — runtime-independent display-name rule and the
+  generated name for a player without a chosen one
 - `src/services/read-api-team-progress.ts` — validated team snapshot and missing-RPC detection
 - [rate-limiting.md](./rate-limiting.md), [api.md](./api.md) — ownership map and client-facing docs
 
@@ -210,7 +206,7 @@ and no `active` flags.
 
 The Worker asks Tracker on every personal request, including conditional reads. With revision
 reads enabled, `read_api_progress_v2` checks revision, edition and trader-level preference.
-The Worker rechecks fallback display name, aliases and public catalogs. A matching account,
+The Worker rechecks aliases and public catalogs. A matching account,
 mode and season can send just `{ mode, knownRelease }` for a previously verified
 `X-Availability-Release`. A reusable release is `v2:<full lowercase build SHA>:<encoded catalog identity>`,
 so evaluator changes invalidate cached projections even when catalog data is unchanged.
@@ -234,10 +230,10 @@ are retained.
 - On writes, `active` explicitly records acceptance. Terminal and `uncompleted` writes clear it.
   Team reads omit it for unfinished legacy rows with no evidence and return false for terminal
   and invalid rows. Personal reads use Tracker availability.
-- App user hydration, personal API progress, and team API progress share provider metadata fallback
-  ordering. Personal and legacy team reads share the per-user display-name cache. The team RPC
-  returns fallback names directly, bypassing that cache and Auth lookups even for null names.
-  The app and API share one invalidation algorithm:
+- Personal and team reads never look up the login account. A player without a chosen name gets a
+  generated `<PVP|PVE|SZN>-PMC-<first six characters of the user ID>`, the same as on the website.
+  Any `fallback_display_name` in the team snapshot is ignored.
+- The app and API share one invalidation algorithm:
   a requirement whose `status` includes `failed`
   never invalidates its task when the prerequisite is failed. Shared utilities must not import
   Nuxt or Worker runtime modules; invalidation logic must not be re-implemented per runtime.
@@ -285,7 +281,7 @@ are retained.
   keeps up to 512 prior validators
   per isolate. After authentication and quota enforcement, a known ETag can use the
   `read_api_progress_v2` RPC to compare revision, edition and preference without returning the progress
-  JSON. The Worker also checks the display name and catalog/alias snapshots. Cold, evicted or
+  JSON. The Worker also checks the catalog/alias snapshots. Cold, evicted or
   invalidated validators use the full data from the same RPC and regenerate the payload ETag.
 - Every `GET /team/progress` calls `read_api_team_progress` with the authenticated user ID and
   token mode. SQL resolves the active season and returns a single snapshot with a 32-hex revision
@@ -334,5 +330,5 @@ Database reconciliation under the progress-row lock also protects against older 
 The production Worker configuration enables this flag. The Worker leaves aliases disabled when
 the flag is unset. Any environment that enables it needs the matching Tracker schema and consumers. Verify authenticated reads with the ledger empty before
 publishing its first mappings and corresponding catalog definitions. Manifest reads are bounded
-to 256 KiB, cached for one minute per database origin, and fail closed after expiry if unavailable
+to 256 KiB, cached for ten minutes per database origin, and fail closed after expiry if unavailable
 or invalid. Publishing mappings does not require a bulk backfill.

@@ -2,7 +2,7 @@ import type { Env, GameMode, UserProgressModeRow } from '../types';
 import { fetchSupabase, readSupabaseErrorCode, requireSupabaseOk } from './supabase';
 type TeamSnapshot = {
   revision: string;
-  members: (UserProgressModeRow & { game_edition: number; fallback_display_name: string | null })[];
+  members: (UserProgressModeRow & { game_edition: number })[];
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -25,8 +25,7 @@ function isTeamSnapshot(value: unknown, self: string): value is TeamSnapshot {
       typeof member.game_edition !== 'number' ||
       !Number.isSafeInteger(member.game_edition) ||
       member.game_edition < 1 ||
-      (member.progress_data !== null && !isRecord(member.progress_data)) ||
-      (member.fallback_display_name !== null && typeof member.fallback_display_name !== 'string')
+      (member.progress_data !== null && !isRecord(member.progress_data))
     ) return false;
     previous = member.user_id;
     if (member.user_id === self) includesSelf = true;
